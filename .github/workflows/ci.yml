@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Сгенерировать .env
+        run: |
+          for v in POSTGRES_PASSWORD APP_DB_PASSWORD READONLY_DB_PASSWORD BACKUP_DB_PASSWORD FITLIFE_ENC_KEY JWT_SECRET SERVICE_TOKEN; do
+            echo "$v=$(openssl rand -hex 24)" >> .env
+          done
+          echo "SEED_DEMO=1" >> .env
+
+      - name: Запустить стенд
+        run: docker compose up -d --build
+
+      - name: Дождаться готовности API
+        run: |
+          for i in $(seq 1 60); do curl -sf http://localhost:8080/api/health && exit 0; sleep 5; done
+          docker compose logs; exit 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Автотесты
+        run: |
+          pip install pytest httpx "psycopg[binary]"
+          python -m pytest tests -v --junitxml=pytest-report.xml
+
+      - name: Отчёт о тестах
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-report
+          path: pytest-report.xml
+
+      - name: Логи сервисов при ошибке
+        if: failure()
+        run: docker compose logs

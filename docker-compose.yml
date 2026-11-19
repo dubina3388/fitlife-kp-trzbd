@@ -1,0 +1,79 @@
+name: fitlife
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: fitlife
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+      READONLY_DB_PASSWORD: ${READONLY_DB_PASSWORD}
+      BACKUP_DB_PASSWORD: ${BACKUP_DB_PASSWORD}
+      FITLIFE_ENC_KEY: ${FITLIFE_ENC_KEY}
+      SEED_DEMO: ${SEED_DEMO:-1}
+      TZ: Europe/Moscow
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db:/sql:ro
+      - ./db/00_init.sh:/docker-entrypoint-initdb.d/00_init.sh:ro
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d fitlife"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  backup-service:
+    build: ./backup_service
+    restart: unless-stopped
+    environment:
+      DB_HOST: db
+      DB_NAME: fitlife
+      DB_ADMIN_USER: postgres
+      DB_ADMIN_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_BACKUP_USER: fitlife_backup
+      DB_BACKUP_PASSWORD: ${BACKUP_DB_PASSWORD}
+      SERVICE_TOKEN: ${SERVICE_TOKEN}
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+      TZ: Europe/Moscow
+    volumes:
+      - backups:/backups
+      - logs:/logs
+    depends_on:
+      db:
+        condition: service_healthy
+    expose:
+      - "8001"
+
+  core-api:
+    build: ./core
+    restart: unless-stopped
+    environment:
+      DB_HOST: db
+      DB_NAME: fitlife
+      DB_APP_USER: fitlife_app
+      DB_APP_PASSWORD: ${APP_DB_PASSWORD}
+      DB_READONLY_USER: fitlife_readonly
+      DB_READONLY_PASSWORD: ${READONLY_DB_PASSWORD}
+      FITLIFE_ENC_KEY: ${FITLIFE_ENC_KEY}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_TTL_MIN: ${JWT_TTL_MIN:-480}
+      SERVICE_TOKEN: ${SERVICE_TOKEN}
+      BACKUP_SERVICE_URL: http://backup-service:8001
+      TZ: Europe/Moscow
+    depends_on:
+      db:
+        condition: service_healthy
+      backup-service:
+        condition: service_started
+    ports:
+      - "8080:8000"
+
+volumes:
+  pgdata:
+  backups:
+  logs:
