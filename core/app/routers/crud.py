@@ -225,6 +225,8 @@ def _session_end(cols: list, clean: dict, cur, item_id=None):
 
 
 def insert_row(cur, e: Entity, clean: dict) -> int:
+    # пустые поля не передаются при создании — действуют значения по умолчанию СУБД
+    clean = {k: v for k, v in clean.items() if v is not None}
     if e.name == "users" and not clean.get("password"):
         raise ApiError(422, "VALIDATION", "Проверьте правильность заполнения полей", {"password": "обязательное поле"})
     cols = to_columns(e, clean)

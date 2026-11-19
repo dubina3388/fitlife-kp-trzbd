@@ -292,8 +292,11 @@ def _coerce(f: F, v):
         if f.type == "enum" and v not in (f.choices or {}):
             # допускаем подпись вместо кода (удобно для импорта)
             rev = {str(lbl).lower(): k for k, lbl in (f.choices or {}).items()}
+            pref = [k for lbl, k in rev.items() if v and lbl.startswith(v.lower())]
             if v.lower() in rev:
                 v = rev[v.lower()]
+            elif len(set(pref)) == 1:   # однозначное сокращение подписи: «Ж» -> F
+                v = pref[0]
             else:
                 raise ValueError("допустимые значения: " + ", ".join(f.choices))
         if f.pattern and not re.match(f.pattern, v):

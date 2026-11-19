@@ -44,6 +44,27 @@ def test_crud_cycle_hall(api, tokens):
     assert api.get(f"/api/halls/{hid}", headers=h).status_code == 404
 
 
+def test_create_with_empty_optional_fields_like_ui_form(api, tokens):
+    """Форма интерфейса отправляет все поля, пустые — как null: должны примениться значения по умолчанию."""
+    import random
+    n = random.randint(10 ** 5, 10 ** 6)
+    r = api.post("/api/clients", headers=tokens["manager"], json={
+        "card_number": None, "last_name": "Формина", "first_name": "Ольга", "middle_name": None,
+        "birth_date": "1994-03-12", "gender": "F", "phone": "+7 (915) 222-33-44", "passport": None,
+        "email": f"form{n}@mail.ru", "status": None, "notes": None})
+    assert r.status_code == 201, r.text
+    c = api.get(f"/api/clients/{r.json()['id']}", headers=tokens["manager"]).json()
+    assert c["status"] == "ACTIVE" and c["card_number"].startswith("FL")
+
+
+def test_import_accepts_label_abbreviations(api, tokens):
+    import random
+    n = random.randint(10 ** 5, 10 ** 6)
+    text = f"Фамилия;Имя;Дата рождения;Пол;Телефон;E-mail\nСокращёнова;Анна;01.01.1990;Ж;+7 (900) 123-45-67;abbr{n}@mail.ru\n"
+    r = api.post("/api/clients/import", headers=tokens["manager"], files={"file": ("a.csv", text.encode(), "text/csv")})
+    assert r.json()["valid"] == 1 and r.json()["preview"][0]["gender"] == "F"
+
+
 def test_validation_errors_are_readable(api, tokens):
     r = api.post("/api/clients", headers=tokens["manager"], json={"last_name": "123", "gender": "X"})
     assert r.status_code == 422

@@ -2,6 +2,11 @@
 "use strict";
 
 // ===================== Утилиты =====================
+// replaceChildren: разворачиваем массивы и пропускаем пустые значения (как в h())
+const _replaceChildren = Element.prototype.replaceChildren;
+Element.prototype.replaceChildren = function (...kids) {
+  return _replaceChildren.apply(this, kids.flat(9).filter((k) => k !== null && k !== undefined && k !== false));
+};
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -724,7 +729,7 @@ async function renderCheckin() {
           h("div", {}, `Абонемент «${r.type_name}» до ${fmtDate(r.active_until)}` + (r.visits_left !== null ? `, осталось посещений: ${r.visits_left}` : ""))));
       } else { await api("POST", "/api/visits/checkout", { card_number: v }); res.replaceChildren(h("div", { class: "checkin-res ok" }, "Выход отмечен")); }
       card.value = ""; loadIn();
-    } catch (e) { res.replaceChildren(h("div", { class: "checkin-res bad" }, "✖ " + e.message)); }
+    } catch (e) { res.replaceChildren(h("div", { class: "checkin-res bad" }, "✖ " + e.message)); card.select(); }
   };
   card.addEventListener("keydown", (e) => { if (e.key === "Enter") act(e.shiftKey ? "out" : "in"); });
   $("#content").replaceChildren(h("h1", {}, "Ресепшн: вход и выход клиентов"),
@@ -781,7 +786,7 @@ async function renderBook() {
   d.rows.filter((s) => new Date(s.starts_at) > new Date()).forEach((s) => (byDay[fmtDate(s.starts_at)] ||= []).push(s));
   $("#content").replaceChildren(h("h1", {}, "Запись на групповые занятия"),
     h("p", { class: "muted" }, "Отменить запись можно не позднее чем за 2 часа до начала. Для записи нужен действующий абонемент."),
-    Object.entries(byDay).map(([day, list]) => h("div", { class: "card", style: "margin-bottom:12px" }, h("h2", {}, day), h("div", { class: "grid", style: "gap:8px" },
+    ...Object.entries(byDay).map(([day, list]) => h("div", { class: "card", style: "margin-bottom:12px" }, h("h2", {}, day), h("div", { class: "grid", style: "gap:8px" },
       list.map((s) => h("div", { class: "slot" }, h("div", { class: "time" }, fmtDT(s.starts_at).slice(-5)),
         h("div", { style: "flex:1;min-width:0" }, h("b", {}, s.activity_name), h("div", { class: "muted", style: "font-size:12px" }, `${s.trainer_name} · ${s.hall_name} · свободно ${s.free_places} из ${s.capacity}`)),
         h("button", { class: "btn sm primary", disabled: s.free_places <= 0, onclick: async (e) => {
