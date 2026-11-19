@@ -35,6 +35,7 @@
 
 ```bash
 cp .env.example .env          # задайте пароли и ключи (любые случайные строки)
+# или: install.cmd (Windows) / ./install.sh (Linux, macOS) — создадут .env и запустят систему
 docker compose up -d --build  # первая сборка 2–4 минуты, БД наполняется демо-данными
 ```
 
@@ -82,7 +83,7 @@ docs/             OpenAPI, протоколы тестирования, брен
 
 ```bash
 pip install pytest httpx "psycopg[binary]"
-python -m pytest tests -v              # 95 тестов, стенд должен быть запущен
+python -m pytest tests -v              # 97 тестов, стенд должен быть запущен
 python tools/load_test.py              # нагрузочный тест -> docs/test-results/load_test.md
 ```
 
