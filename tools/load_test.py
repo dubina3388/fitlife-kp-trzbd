@@ -41,8 +41,8 @@ def pct(xs, p):
 with httpx.Client(base_url=BASE, timeout=600) as c, \
         psycopg.connect(host="localhost", port=5433, dbname="fitlife", user="postgres",
                         password=ENV["POSTGRES_PASSWORD"], autocommit=True) as db:
-    adm = login(c, "admin", "Admin123!")
-    man = login(c, "manager", "Manager123!")
+    adm = login(c, "director", "Director123!")
+    man = login(c, "club_admin", "Admin123!")
 
     # 1. Импорт 10 000 строк
     tag = random.randint(1000, 9999)

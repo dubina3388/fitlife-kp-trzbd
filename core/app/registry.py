@@ -64,8 +64,8 @@ METHODS = {"CASH": "Наличные", "CARD": "Карта", "ONLINE": "Онла
 HALL_TYPES = {"GYM": "Тренажёрный", "STUDIO": "Студия", "POOL": "Бассейн", "MARTIAL": "Единоборства"}
 EQUIP_STATUS = {"OK": "Исправно", "REPAIR": "В ремонте", "DECOMMISSIONED": "Списано"}
 GENDER = {"M": "Мужской", "F": "Женский"}
-ROLES = {"admin": "Администратор", "manager": "Менеджер", "trainer": "Тренер", "client": "Клиент",
-         "analyst": "Аналитик"}
+ROLES = {"director": "Управляющий", "club_admin": "Администратор клуба", "accountant": "Бухгалтер",
+         "trainer": "Тренер", "client": "Клиент"}
 NAME_RE = r"^[A-Za-zА-Яа-яЁё\- ]{1,60}$"
 NAME_MSG = "допустимы только буквы, пробел и дефис"
 

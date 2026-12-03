@@ -178,7 +178,7 @@ def meta(user: CurrentUser = Depends(current_user)):
 def lookup(entity: str, q: str | None = None, user: CurrentUser = Depends(current_user)):
     e = ENTITIES.get(entity)
     if not e or not (user.can(entity, "r") or entity in ("clients", "trainers", "halls", "activity_types",
-                                                           "membership_types") and user.role in ("admin", "manager")):
+                                                           "membership_types") and user.role in ("director", "club_admin")):
         raise ApiError(403, "FORBIDDEN", "Недостаточно прав для этой операции")
     from psycopg import sql
     where, params = sql.SQL(""), []

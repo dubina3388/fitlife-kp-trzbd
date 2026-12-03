@@ -16,45 +16,48 @@ bearer = HTTPBearer(auto_error=False)
 # r — чтение, c — создание, u — изменение, d — удаление, e — экспорт CSV, i — импорт CSV
 ALL = "rcudei"
 PERMISSIONS: dict[str, dict[str, str]] = {
-    "admin": {
+    "director": {
         "clients": ALL, "trainers": ALL, "halls": ALL, "activity_types": ALL, "membership_types": ALL,
         "memberships": "rue", "payments": "re", "sessions": ALL, "bookings": "rude", "visits": "re",
         "personal_trainings": "rcude", "equipment": ALL, "users": "rcude", "audit": "re", "action_log": "re",
         "reports": "re", "backups": "rc", "ops": "rcu",
     },
-    "manager": {
+    "club_admin": {
         "clients": "rcuei", "trainers": "r", "halls": "r", "activity_types": "r", "membership_types": "r",
         "memberships": "re", "payments": "re", "sessions": "rcue", "bookings": "rue", "visits": "re",
         "personal_trainings": "rcue", "equipment": "r", "reports": "re", "ops": "rcu",
     },
+    "accountant": {
+        "equipment": "rcuei", "halls": "r", "payments": "re", "memberships": "re",
+        "clients": "re", "reports": "re", "ops": "r",
+    },
     "trainer": {
-        "clients": "r", "trainers": "r", "halls": "r", "activity_types": "r", "sessions": "r",
-        "bookings": "ru", "personal_trainings": "ru", "equipment": "ru",
+        "clients": "r", "trainers": "r", "halls": "r", "activity_types": "r", "sessions": "rcu",
+        "bookings": "r", "personal_trainings": "rcu", "equipment": "r",
     },
     "client": {
         "sessions": "r", "activity_types": "r", "halls": "r", "trainers": "r", "membership_types": "r",
-    },
-    "analyst": {
-        "clients": "re", "trainers": "re", "halls": "r", "activity_types": "r", "membership_types": "re",
-        "memberships": "re", "payments": "re", "sessions": "re", "bookings": "re", "visits": "re",
-        "personal_trainings": "re", "equipment": "re", "reports": "re",
+        "memberships": "r", "payments": "r", "visits": "r", "bookings": "rcu",
+        "personal_trainings": "r",
     },
 }
 
 # Бизнес-операции (ресурс "ops"): кто может выполнять
 OPERATIONS = {
-    "sell_membership": {"admin", "manager"},
-    "freeze_membership": {"admin", "manager"},
-    "refund_payment": {"admin"},
-    "checkin": {"admin", "manager"},
-    "book_any": {"admin", "manager"},
+    "sell_membership": {"director", "club_admin"},
+    "freeze_membership": {"director", "club_admin", "client"},
+    "refund_payment": {"director"},
+    "checkin": {"director", "club_admin"},
+    "book_any": {"director", "club_admin"},
     "book_self": {"client"},
-    "mark_attendance": {"admin", "manager", "trainer"},
-    "complete_session": {"admin", "manager", "trainer"},
-    "refresh_statuses": {"admin", "manager"},
-    "pay_personal": {"admin", "manager"},
-    "decrypt_pii": {"admin", "manager"},
-    "trainer_activities": {"admin"},
+    "mark_attendance": {"director", "club_admin"},
+    "complete_session": {"director", "club_admin", "trainer"},
+    "refresh_statuses": {"director", "club_admin"},
+    "pay_personal": {"director", "club_admin"},
+    "decrypt_pii": {"director", "club_admin"},
+    "trainer_activities": {"director"},
+    "manage_equipment": {"accountant"},
+    "manage_halls": {"director"},
 }
 
 

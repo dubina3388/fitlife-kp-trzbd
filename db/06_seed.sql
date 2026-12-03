@@ -5,20 +5,19 @@ SELECT set_config('fitlife.user', 'seed', false);
 SELECT setseed(0.42);
 
 INSERT INTO roles(code, name) VALUES
- ('admin', 'Администратор системы'),
- ('manager', 'Менеджер / администратор ресепшн'),
- ('trainer', 'Тренер'),
- ('client', 'Клиент'),
- ('analyst', 'Аналитик / управляющий');
+ ('director',   'Управляющий / директор'),
+ ('club_admin', 'Администратор фитнес-клуба'),
+ ('accountant', 'Бухгалтер'),
+ ('trainer',    'Тренер'),
+ ('client',     'Клиент');
 
 -- Демо-учётные записи (пароли — в README, хэш bcrypt формируется pgcrypto)
 INSERT INTO users(login, password_hash, role_id) VALUES
- ('admin',    crypt('Admin123!',   gen_salt('bf', 10)), (SELECT id FROM roles WHERE code = 'admin')),
- ('manager',  crypt('Manager123!', gen_salt('bf', 10)), (SELECT id FROM roles WHERE code = 'manager')),
- ('reception',crypt('Manager123!', gen_salt('bf', 10)), (SELECT id FROM roles WHERE code = 'manager')),
- ('trainer',  crypt('Trainer123!', gen_salt('bf', 10)), (SELECT id FROM roles WHERE code = 'trainer')),
- ('client',   crypt('Client123!',  gen_salt('bf', 10)), (SELECT id FROM roles WHERE code = 'client')),
- ('analyst',  crypt('Analyst123!', gen_salt('bf', 10)), (SELECT id FROM roles WHERE code = 'analyst'));
+ ('director',   crypt('Director123!',  gen_salt('bf', 10)), (SELECT id FROM roles WHERE code = 'director')),
+ ('club_admin', crypt('Admin123!',     gen_salt('bf', 10)), (SELECT id FROM roles WHERE code = 'club_admin')),
+ ('accountant', crypt('Account123!',   gen_salt('bf', 10)), (SELECT id FROM roles WHERE code = 'accountant')),
+ ('trainer',    crypt('Trainer123!',   gen_salt('bf', 10)), (SELECT id FROM roles WHERE code = 'trainer')),
+ ('client',     crypt('Client123!',    gen_salt('bf', 10)), (SELECT id FROM roles WHERE code = 'client'));
 
 INSERT INTO halls(name, hall_type, capacity) VALUES
  ('Тренажёрный зал', 'GYM', 60),

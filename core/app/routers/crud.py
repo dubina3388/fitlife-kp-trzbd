@@ -200,8 +200,8 @@ def get_item(entity: str, item_id: int, user: CurrentUser = Depends(current_user
 def item_history(entity: str, item_id: int, user: CurrentUser = Depends(current_user)):
     e = get_entity(entity)
     check(user, e, "r")
-    if user.role not in ("admin", "manager"):
-        raise ApiError(403, "FORBIDDEN", "Журнал изменений доступен администратору и менеджеру")
+    if user.role not in ("director", "club_admin"):
+        raise ApiError(403, "FORBIDDEN", "Журнал изменений доступен управляющему и администратору клуба")
     with tx(user.login, user.ip) as cur:
         cur.execute("SELECT changed_at, changed_by, client_ip, operation, old_data, new_data FROM audit_log"
                     " WHERE table_name = %s AND row_pk = %s ORDER BY changed_at DESC LIMIT 100",
@@ -265,7 +265,7 @@ def update_item(entity: str, item_id: int, data: dict = Body(...), user: Current
     if not clean:
         raise ApiError(422, "VALIDATION", "Нет данных для изменения")
     if e.name == "users" and item_id == user.id and (clean.get("is_active") is False or
-                                                     clean.get("role_code", "admin") != "admin"):
+                                                     clean.get("role_code", "director") != "director"):
         raise ApiError(422, "SELF_LOCK", "Нельзя отключить или понизить собственную учётную запись")
     scope, sp = row_scope(e, user)
     with tx(user.login, user.ip) as cur:

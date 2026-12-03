@@ -14,7 +14,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT p_ts + p_min * interval '1 min
 CREATE TABLE roles (
     id          SMALLSERIAL PRIMARY KEY,
     code        VARCHAR(20) NOT NULL UNIQUE
-                CHECK (code IN ('admin', 'manager', 'trainer', 'client', 'analyst')),
+                CHECK (code IN ('director', 'club_admin', 'trainer', 'accountant', 'client')),
     name        VARCHAR(60) NOT NULL
 );
 
@@ -112,7 +112,7 @@ CREATE TABLE membership_types (
     id            SERIAL PRIMARY KEY,
     name          VARCHAR(80) NOT NULL UNIQUE,
     duration_days INT NOT NULL CHECK (duration_days BETWEEN 1 AND 730),
-    visits_limit  INT CHECK (visits_limit IS NULL OR visits_limit > 0),   -- NULL = безлимит
+    visits_limit  INT CHECK (visits_limit IS NULL OR visits_limit > 0),
     price         NUMERIC(10, 2) NOT NULL CHECK (price > 0),
     freeze_days   INT NOT NULL DEFAULT 0 CHECK (freeze_days BETWEEN 0 AND 90),
     includes_pool BOOLEAN NOT NULL DEFAULT FALSE,
@@ -127,9 +127,9 @@ CREATE TABLE memberships (
     membership_type_id INT NOT NULL REFERENCES membership_types(id) ON DELETE RESTRICT,
     start_date         DATE NOT NULL,
     end_date           DATE NOT NULL,
-    visits_left        INT CHECK (visits_left IS NULL OR visits_left >= 0),
     status             VARCHAR(10) NOT NULL DEFAULT 'ACTIVE'
                        CHECK (status IN ('ACTIVE', 'FROZEN', 'EXPIRED', 'CANCELLED')),
+    visits_left        INT CHECK (visits_left IS NULL OR visits_left >= 0),
     price_paid         NUMERIC(10, 2) NOT NULL CHECK (price_paid >= 0),
     freeze_days_used   INT NOT NULL DEFAULT 0 CHECK (freeze_days_used >= 0),
     sold_by            INT REFERENCES users(id) ON DELETE SET NULL,
@@ -159,6 +159,9 @@ CREATE TABLE group_sessions (
     capacity         INT NOT NULL CHECK (capacity > 0),
     status           VARCHAR(10) NOT NULL DEFAULT 'PLANNED'
                      CHECK (status IN ('PLANNED', 'DONE', 'CANCELLED')),
+    description      VARCHAR(500),                                         -- программа занятия
+    materials_url    VARCHAR(300) CHECK (materials_url IS NULL OR materials_url ~ '^https?://'),  -- видеоряд
+    created_by       INT REFERENCES users(id) ON DELETE SET NULL,          -- тренер, создавший занятие
     CHECK (ends_at > starts_at),
     -- в одном зале не может идти два занятия одновременно
     CONSTRAINT ex_hall_overlap EXCLUDE USING gist (
@@ -172,7 +175,7 @@ CREATE TABLE bookings (
     session_id INT NOT NULL REFERENCES group_sessions(id) ON DELETE CASCADE,
     client_id  INT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
     status     VARCHAR(10) NOT NULL DEFAULT 'BOOKED'
-               CHECK (status IN ('BOOKED', 'ATTENDED', 'CANCELLED', 'NO_SHOW')),
+               CHECK (status IN ('BOOKED', 'CANCELLED')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (session_id, client_id)
 );
@@ -222,9 +225,19 @@ CREATE TABLE equipment (
     inv_number        VARCHAR(20) NOT NULL UNIQUE CHECK (inv_number ~ '^INV-[0-9]{5}$'),
     status            VARCHAR(15) NOT NULL DEFAULT 'OK'
                       CHECK (status IN ('OK', 'REPAIR', 'DECOMMISSIONED')),
-    purchase_date     DATE NOT NULL,
+    purchase_date     DATE NOT NULL,                                       -- ввод в эксплуатацию
+    cost              NUMERIC(12, 2) NOT NULL CHECK (cost > 0),            -- первоначальная стоимость
+    useful_life_months INT NOT NULL CHECK (useful_life_months BETWEEN 12 AND 360),  -- срок полезного использования
     last_service_date DATE,
+    created_by        INT REFERENCES users(id) ON DELETE SET NULL,         -- бухгалтер
     CHECK (last_service_date IS NULL OR last_service_date >= purchase_date)
+);
+
+-- М:М занятия × оборудование (что тренер использует на занятии)
+CREATE TABLE session_equipment (
+    session_id   INT NOT NULL REFERENCES group_sessions(id) ON DELETE CASCADE,
+    equipment_id INT NOT NULL REFERENCES equipment(id) ON DELETE RESTRICT,
+    PRIMARY KEY (session_id, equipment_id)
 );
 
 -- ===== Служебные таблицы =====
@@ -280,5 +293,7 @@ CREATE INDEX ix_visits_checkin ON visits(checkin_at DESC);
 CREATE INDEX ix_visits_client ON visits(client_id, checkin_at DESC);
 CREATE UNIQUE INDEX ux_visits_open ON visits(client_id) WHERE checkout_at IS NULL;  -- один открытый визит
 CREATE INDEX ix_pt_trainer ON personal_trainings(trainer_id, starts_at);
+CREATE INDEX ix_session_equipment_eq ON session_equipment(equipment_id);
+CREATE INDEX ix_equipment_hall ON equipment(hall_id);
 CREATE INDEX ix_audit_table_time ON audit_log(table_name, changed_at DESC);
 CREATE INDEX ix_action_log_time ON action_log(created_at DESC);

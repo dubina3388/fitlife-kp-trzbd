@@ -21,7 +21,7 @@ BEGIN
                           = (n - 'last_login' - 'failed_attempts' - 'locked_until') THEN
         IF TG_TABLE_NAME = 'users' THEN RETURN NEW; END IF;
     END IF;
-    pk := coalesce(n ->> 'id', o ->> 'id', n ->> 'user_id', o ->> 'user_id');
+    pk := coalesce(n ->> 'id', o ->> 'id', n ->> 'user_id', o ->> 'user_id', n ->> 'session_id', o ->> 'session_id');
     INSERT INTO audit_log(table_name, operation, row_pk, old_data, new_data, changed_by, client_ip)
     VALUES (TG_TABLE_NAME, TG_OP, pk, o, n, who, ip);
     RETURN coalesce(NEW, OLD);
@@ -33,7 +33,7 @@ BEGIN
     FOREACH t IN ARRAY ARRAY['users', 'clients', 'trainers', 'halls', 'activity_types',
                              'membership_types', 'memberships', 'membership_freezes', 'payments',
                              'group_sessions', 'bookings', 'personal_trainings', 'equipment',
-                             'trainer_activities']
+                             'trainer_activities', 'session_equipment']
     LOOP
         EXECUTE format('CREATE TRIGGER trg_audit_%1$s AFTER INSERT OR UPDATE OR DELETE ON %1$I
                         FOR EACH ROW EXECUTE FUNCTION fn_audit()', t);
@@ -88,6 +88,15 @@ BEGIN
                      && tstzrange(NEW.starts_at, NEW.ends_at)) THEN
         RAISE EXCEPTION 'У тренера уже есть занятие в это время' USING ERRCODE = 'FL005';
     END IF;
+    -- при переносе занятия выбранное оборудование не должно оказаться занятым
+    IF TG_OP = 'UPDATE' AND EXISTS (
+        SELECT 1 FROM session_equipment se
+          JOIN session_equipment se2 ON se2.equipment_id = se.equipment_id AND se2.session_id <> se.session_id
+          JOIN group_sessions s2 ON s2.id = se2.session_id AND s2.status <> 'CANCELLED'
+         WHERE se.session_id = NEW.id
+           AND tstzrange(s2.starts_at, s2.ends_at) && tstzrange(NEW.starts_at, NEW.ends_at)) THEN
+        RAISE EXCEPTION 'Оборудование занятия в это время используется на другом занятии' USING ERRCODE = 'FL009';
+    END IF;
     RETURN NEW;
 END $$;
 
@@ -116,11 +125,11 @@ CREATE OR REPLACE FUNCTION fn_bookings_capacity() RETURNS TRIGGER
 LANGUAGE plpgsql AS $$
 DECLARE cap INT; taken INT;
 BEGIN
-    IF NEW.status NOT IN ('BOOKED', 'ATTENDED') THEN RETURN NEW; END IF;
-    IF TG_OP = 'UPDATE' AND OLD.status IN ('BOOKED', 'ATTENDED') THEN RETURN NEW; END IF;
+    IF NEW.status <> 'BOOKED' THEN RETURN NEW; END IF;
+    IF TG_OP = 'UPDATE' AND OLD.status = 'BOOKED' THEN RETURN NEW; END IF;
     SELECT capacity INTO cap FROM group_sessions WHERE id = NEW.session_id FOR UPDATE;
     SELECT count(*) INTO taken FROM bookings
-     WHERE session_id = NEW.session_id AND status IN ('BOOKED', 'ATTENDED') AND id <> coalesce(NEW.id, -1);
+     WHERE session_id = NEW.session_id AND status = 'BOOKED' AND id <> coalesce(NEW.id, -1);
     IF taken >= cap THEN
         RAISE EXCEPTION 'Занятие заполнено (вместимость %)', cap USING ERRCODE = 'FL007';
     END IF;
@@ -130,13 +139,13 @@ END $$;
 CREATE TRIGGER trg_bookings_capacity BEFORE INSERT OR UPDATE ON bookings
 FOR EACH ROW EXECUTE FUNCTION fn_bookings_capacity();
 
--- ===== Тарифы: нельзя менять срок/лимит у тарифа с проданными абонементами =====
+-- ===== Тарифы: нельзя менять срок у тарифа с проданными абонементами =====
 CREATE OR REPLACE FUNCTION fn_membership_types_guard() RETURNS TRIGGER
 LANGUAGE plpgsql AS $$
 BEGIN
-    IF (NEW.duration_days <> OLD.duration_days OR NEW.visits_limit IS DISTINCT FROM OLD.visits_limit)
+    IF NEW.duration_days <> OLD.duration_days
        AND EXISTS (SELECT 1 FROM memberships WHERE membership_type_id = OLD.id) THEN
-        RAISE EXCEPTION 'Нельзя менять срок и лимит посещений тарифа, по которому есть продажи. Создайте новый тариф.'
+        RAISE EXCEPTION 'Нельзя менять срок тарифа, по которому есть продажи. Создайте новый тариф.'
             USING ERRCODE = 'FL008';
     END IF;
     RETURN NEW;
@@ -155,3 +164,35 @@ END $$;
 
 CREATE TRIGGER trg_users_settings AFTER INSERT ON users
 FOR EACH ROW EXECUTE FUNCTION fn_users_settings();
+
+-- ===== Оборудование занятия: исправно и не занято на другом занятии в это же время =====
+CREATE OR REPLACE FUNCTION fn_session_equipment_validate() RETURNS TRIGGER
+LANGUAGE plpgsql AS $$
+DECLARE
+    s group_sessions%ROWTYPE;
+    e equipment%ROWTYPE;
+    busy RECORD;
+BEGIN
+    SELECT * INTO s FROM group_sessions WHERE id = NEW.session_id;
+    SELECT * INTO e FROM equipment WHERE id = NEW.equipment_id FOR UPDATE;   -- блокировка от одновременного выбора
+    IF e.status <> 'OK' THEN
+        RAISE EXCEPTION 'Оборудование «%» (%) недоступно: %', e.name, e.inv_number,
+            CASE e.status WHEN 'REPAIR' THEN 'в ремонте' ELSE 'списано' END USING ERRCODE = 'FL080';
+    END IF;
+    IF s.status = 'CANCELLED' THEN RETURN NEW; END IF;
+    SELECT s2.id, s2.starts_at, h.name AS hall INTO busy
+      FROM session_equipment se JOIN group_sessions s2 ON s2.id = se.session_id
+      JOIN halls h ON h.id = s2.hall_id
+     WHERE se.equipment_id = NEW.equipment_id AND se.session_id <> NEW.session_id
+       AND s2.status <> 'CANCELLED'
+       AND tstzrange(s2.starts_at, s2.ends_at) && tstzrange(s.starts_at, s.ends_at)
+     LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION 'Оборудование «%» (%) в это время уже используется на занятии в зале «%»',
+            e.name, e.inv_number, busy.hall USING ERRCODE = 'FL081';
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE TRIGGER trg_session_equipment_validate BEFORE INSERT OR UPDATE ON session_equipment
+FOR EACH ROW EXECUTE FUNCTION fn_session_equipment_validate();

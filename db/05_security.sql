@@ -25,7 +25,7 @@ ALTER FUNCTION fn_audit() SECURITY DEFINER;
 
 -- fitlife_readonly: только отчётные представления
 GRANT SELECT ON v_revenue_monthly, v_membership_sales, v_trainer_load, v_attendance_heatmap,
-                v_expiring_memberships, v_schedule TO fitlife_readonly;
+                v_expiring_memberships, v_schedule, v_equipment_by_hall TO fitlife_readonly;
 GRANT EXECUTE ON FUNCTION fn_attendance(DATE, DATE) TO fitlife_readonly;
 ALTER FUNCTION fn_revenue(DATE, DATE) SECURITY DEFINER;
 GRANT EXECUTE ON FUNCTION fn_revenue(DATE, DATE) TO fitlife_readonly;

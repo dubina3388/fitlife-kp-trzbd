@@ -11,7 +11,7 @@ def test_requires_token(api):
 
 
 def test_bad_password(api):
-    r = api.post("/api/auth/login", json={"login": "analyst", "password": "wrong"})
+    r = api.post("/api/auth/login", json={"login": "trainer", "password": "wrong"})
     assert r.status_code == 401 and r.json()["error"]["code"] == "BAD_CREDENTIALS"
 
 
@@ -19,7 +19,7 @@ def test_lockout_after_failed_logins(api, tokens, db):
     login = "locktest"
     db.execute("DELETE FROM users WHERE login = %s", [login])
     db.execute("INSERT INTO users(login, password_hash, role_id) VALUES (%s, crypt('Lock12345', gen_salt('bf')),"
-               " (SELECT id FROM roles WHERE code = 'analyst'))", [login])
+               " (SELECT id FROM roles WHERE code = 'trainer'))", [login])
     for _ in range(5):
         api.post("/api/auth/login", json={"login": login, "password": "bad"})
     r = api.post("/api/auth/login", json={"login": login, "password": "Lock12345"})
@@ -32,12 +32,12 @@ def test_lockout_after_failed_logins(api, tokens, db):
     ("trainer", "GET", "/api/payments", None),
     ("client", "GET", "/api/clients", None),
     ("client", "POST", "/api/visits/checkin", {"client_id": 1}),
-    ("analyst", "POST", "/api/clients", {"last_name": "Х"}),
-    ("analyst", "DELETE", "/api/clients/1", None),
-    ("manager", "POST", "/api/payments/1/refund", {"reason": "попытка"}),
-    ("manager", "DELETE", "/api/clients/1", None),
-    ("manager", "GET", "/api/admin/backups", None),
-    ("manager", "GET", "/api/audit", None),
+    ("accountant", "POST", "/api/clients", {"last_name": "Х"}),
+    ("accountant", "DELETE", "/api/clients/1", None),
+    ("club_admin", "POST", "/api/payments/1/refund", {"reason": "попытка"}),
+    ("club_admin", "DELETE", "/api/clients/1", None),
+    ("club_admin", "GET", "/api/admin/backups", None),
+    ("club_admin", "GET", "/api/audit", None),
     ("trainer", "POST", "/api/memberships/sell", {"client_id": 1, "membership_type_id": 2}),
     ("client", "GET", "/api/reports/revenue", None),
 ])
@@ -59,7 +59,7 @@ def test_trainer_sees_only_own_bookings(api, tokens):
     rows = api.get("/api/bookings", headers=tokens["trainer"], params={"size": 100}).json()["rows"]
     me = api.get("/api/me", headers=tokens["trainer"]).json()
     assert me["trainer_id"] == 16
-    full = api.get("/api/bookings", headers=tokens["admin"], params={"size": 1}).json()["total"]
+    full = api.get("/api/bookings", headers=tokens["director"], params={"size": 1}).json()["total"]
     own = api.get("/api/bookings", headers=tokens["trainer"], params={"size": 1}).json()["total"]
     assert 0 < own < full
     assert all(r["trainer_name"].startswith("Виноградов") for r in rows)
@@ -73,14 +73,14 @@ def test_client_cannot_cancel_foreign_booking(api, tokens, db):
 
 @pytest.mark.parametrize("payload", ["' OR 1=1 --", "'; DROP TABLE clients; --", "\" OR \"\"=\"", "1; SELECT pg_sleep(5)"])
 def test_sql_injection_in_search(api, tokens, payload):
-    r = api.get("/api/clients", headers=tokens["manager"], params={"q": payload})
+    r = api.get("/api/clients", headers=tokens["club_admin"], params={"q": payload})
     assert r.status_code == 200 and r.json()["total"] == 0
 
 
 @pytest.mark.parametrize("params", [{"sort": "id; DROP TABLE users"}, {"f_status; --": "x"},
                                     {"f_status": "ACTIVE' OR '1'='1"}])
 def test_sql_injection_in_sort_and_filters(api, tokens, params, db):
-    r = api.get("/api/clients", headers=tokens["manager"], params=params)
+    r = api.get("/api/clients", headers=tokens["club_admin"], params=params)
     assert r.status_code in (200, 422)
     if r.status_code == 200:
         assert r.json()["total"] == 0
@@ -88,7 +88,7 @@ def test_sql_injection_in_sort_and_filters(api, tokens, params, db):
 
 
 def test_password_is_bcrypt(db):
-    h = db.execute("SELECT password_hash FROM users WHERE login = 'admin'").fetchone()[0]
+    h = db.execute("SELECT password_hash FROM users WHERE login = 'director'").fetchone()[0]
     assert h.startswith("$2") and "Admin123" not in h
 
 
@@ -101,7 +101,7 @@ def test_pii_encrypted_at_rest(db):
 
 def test_pii_masked_for_trainer_decrypted_for_manager(api, tokens):
     t = api.get("/api/clients/5", headers=tokens["trainer"]).json()
-    m = api.get("/api/clients/5", headers=tokens["manager"]).json()
+    m = api.get("/api/clients/5", headers=tokens["club_admin"]).json()
     assert "*" in t["phone"] and t["passport"] == "**** ******"
     assert "*" not in m["phone"] and m["passport"]
 

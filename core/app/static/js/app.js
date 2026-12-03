@@ -76,13 +76,13 @@ const LABELS = {
   PAID: "Оплачен", REFUNDED: "Возвращён", CASH: "Наличные", CARD: "Карта", ONLINE: "Онлайн",
   GYM: "Тренажёрный", STUDIO: "Студия", POOL: "Бассейн", MARTIAL: "Единоборства", OK: "Исправно",
   REPAIR: "В ремонте", DECOMMISSIONED: "Списано", M: "Муж.", F: "Жен.", INSERT: "Добавление",
-  UPDATE: "Изменение", DELETE: "Удаление", admin: "Администратор", manager: "Менеджер", trainer: "Тренер",
-  client: "Клиент", analyst: "Аналитик",
+  UPDATE: "Изменение", DELETE: "Удаление", director: "Управляющий", club_admin: "Адм. клуба", accountant: "Бухгалтер", trainer: "Тренер",
+  client: "Клиент",
 };
 const BADGE_KEYS = new Set(["status", "method", "level", "operation"]);
 const MONEY_KEYS = new Set(["price", "amount", "total", "revenue", "hourly_rate", "cash", "card", "online", "avg_check",
   "price_paid", "personal_revenue"]);
-const ROLE_NAMES = { admin: "Администратор", manager: "Менеджер", trainer: "Тренер", client: "Клиент", analyst: "Аналитик" };
+const ROLE_NAMES = { director: "Управляющий", club_admin: "Адм. клуба", accountant: "Бухгалтер", trainer: "Тренер", client: "Клиент" };
 
 const S = { token: null, me: null, meta: [], settings: { theme: "light", date_format: "DD.MM.YYYY", number_format: "ru", page_size: 20 }, views: {} };
 try { S.token = sessionStorage.getItem("fl_token"); } catch (e) { /* хранилище недоступно */ }
@@ -262,7 +262,7 @@ const ENTITY_ICONS = { clients: "users", memberships: "card", payments: "wallet"
 function navItems() {
   const r = S.me.role, items = [];
   const add = (group, href, label, ic) => items.push({ group, href, label, ic });
-  if (["admin", "manager", "analyst"].includes(r)) add("Главное", "#/dashboard", "Дашборд", "home");
+  if (["director", "club_admin", "accountant"].includes(r)) add("Главное", "#/dashboard", "Дашборд", "home");
   if (canOp("checkin")) add("Главное", "#/checkin", "Ресепшн", "login");
   if (r === "trainer") add("Главное", "#/my-sessions", "Мои занятия", "calendar");
   if (r === "client") { add("Главное", "#/cabinet", "Личный кабинет", "user"); add("Главное", "#/book", "Запись на занятия", "calendar"); }
@@ -343,7 +343,7 @@ function renderLogin() {
       await boot();
     } catch (ex) { err.textContent = ex.message; }
   };
-  const demo = [["admin", "Admin123!"], ["manager", "Manager123!"], ["trainer", "Trainer123!"], ["client", "Client123!"], ["analyst", "Analyst123!"]];
+  const demo = [["director", "Director123!"], ["club_admin", "Admin123!"], ["accountant", "Account123!"], ["trainer", "Trainer123!"], ["client", "Client123!"]];
   $("#app").replaceChildren(h("div", { class: "login" },
     h("section", { class: "hero" }, h("img", { src: "/static/img/logo-light.svg", alt: "FitLife", style: "height:40px" }),
       h("div", {}, h("h1", {}, "Управление фитнес-клубом в одном окне"),
@@ -511,7 +511,7 @@ async function openCard(name, id, reload) {
     else if (k === "act") loadTrainerActs(id, pane);
   };
   const tabDefs = [["data", "Данные"]];
-  if (id && ["admin", "manager"].includes(S.me.role) && !["audit", "action_log"].includes(name)) tabDefs.push(["hist", "Журнал изменений"]);
+  if (id && ["director", "club_admin"].includes(S.me.role) && !["audit", "action_log"].includes(name)) tabDefs.push(["hist", "Журнал изменений"]);
   if (id && name === "sessions" && can("bookings", "r")) tabDefs.push(["att", "Записанные"]);
   if (id && name === "memberships") tabDefs.push(["fr", "Заморозки"]);
   if (id && name === "trainers") tabDefs.push(["act", "Квалификация"]);

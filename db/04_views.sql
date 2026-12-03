@@ -6,7 +6,7 @@ SELECT c.id, c.card_number, c.last_name, c.first_name, c.middle_name,
        c.last_name || ' ' || c.first_name || coalesce(' ' || c.middle_name, '') AS full_name,
        c.birth_date, c.gender, c.phone_mask, c.email, c.status, c.registered_at, c.user_id,
        am.id AS active_membership_id, mt.name AS active_membership, am.end_date AS active_until,
-       am.visits_left
+       am.status AS active_status
   FROM clients c
   LEFT JOIN LATERAL (
         SELECT m.* FROM memberships m
@@ -17,7 +17,7 @@ SELECT c.id, c.card_number, c.last_name, c.first_name, c.middle_name,
 CREATE OR REPLACE VIEW v_memberships AS
 SELECT m.id, m.client_id, c.card_number,
        c.last_name || ' ' || c.first_name AS client_name,
-       m.membership_type_id, mt.name AS type_name, m.start_date, m.end_date, m.visits_left,
+       m.membership_type_id, mt.name AS type_name, m.start_date, m.end_date,
        m.status, m.price_paid, m.freeze_days_used, mt.freeze_days - m.freeze_days_used AS freeze_days_left,
        m.sold_at, u.login AS sold_by_login
   FROM memberships m
@@ -41,13 +41,17 @@ SELECT s.id, s.starts_at, s.ends_at, s.status, s.capacity,
        s.hall_id, h.name AS hall_name,
        coalesce(b.booked, 0) AS booked,
        s.capacity - coalesce(b.booked, 0) AS free_places,
-       round(100.0 * coalesce(b.booked, 0) / s.capacity, 1) AS load_pct
+       round(100.0 * coalesce(b.booked, 0) / s.capacity, 1) AS load_pct,
+       s.description, s.materials_url,
+       (SELECT string_agg(e.name || ' (' || e.inv_number || ')', ', ' ORDER BY e.inv_number)
+          FROM session_equipment se JOIN equipment e ON e.id = se.equipment_id
+         WHERE se.session_id = s.id) AS equipment_list
   FROM group_sessions s
   JOIN activity_types a ON a.id = s.activity_type_id
   JOIN trainers t ON t.id = s.trainer_id
   JOIN halls h ON h.id = s.hall_id
   LEFT JOIN (SELECT session_id, count(*) AS booked FROM bookings
-              WHERE status IN ('BOOKED', 'ATTENDED') GROUP BY session_id) b ON b.session_id = s.id;
+              WHERE status = 'BOOKED' GROUP BY session_id) b ON b.session_id = s.id;
 
 CREATE OR REPLACE VIEW v_bookings AS
 SELECT b.id, b.session_id, b.client_id, c.card_number, c.last_name || ' ' || c.first_name AS client_name,
@@ -87,9 +91,23 @@ SELECT t.id, t.last_name, t.first_name, t.middle_name,
 
 CREATE OR REPLACE VIEW v_equipment AS
 SELECT e.id, e.hall_id, h.name AS hall_name, e.name, e.inv_number, e.status,
-       e.purchase_date, e.last_service_date,
+       e.purchase_date, e.cost, e.useful_life_months,
+       round(e.cost / e.useful_life_months, 2) AS monthly_depreciation,
+       fn_equipment_depreciation(e.cost, e.purchase_date, e.useful_life_months) AS accumulated_depreciation,
+       e.cost - fn_equipment_depreciation(e.cost, e.purchase_date, e.useful_life_months) AS residual_value,
+       e.last_service_date,
        (e.last_service_date IS NULL OR e.last_service_date < CURRENT_DATE - 180) AS service_due
   FROM equipment e JOIN halls h ON h.id = e.hall_id;
+
+-- Основные средства по залам (отчёт бухгалтера)
+CREATE OR REPLACE VIEW v_equipment_by_hall AS
+SELECT hall_name, count(*) AS items,
+       count(*) FILTER (WHERE status = 'OK') AS in_service,
+       count(*) FILTER (WHERE status = 'REPAIR') AS in_repair,
+       sum(cost) AS cost, sum(accumulated_depreciation) AS accumulated_depreciation,
+       sum(residual_value) AS residual_value
+  FROM v_equipment WHERE status <> 'DECOMMISSIONED'
+ GROUP BY hall_name;
 
 CREATE OR REPLACE VIEW v_users AS
 SELECT u.id, u.login, r.code AS role_code, r.name AS role_name, u.is_active,
@@ -153,8 +171,7 @@ $$;
 
 CREATE OR REPLACE VIEW v_expiring_memberships AS
 SELECT m.id, m.client_id, c.card_number, c.last_name || ' ' || c.first_name AS client_name,
-       c.phone_mask, c.email, mt.name AS type_name, m.end_date, m.end_date - CURRENT_DATE AS days_left,
-       m.visits_left
+       c.phone_mask, c.email, mt.name AS type_name, m.end_date, m.end_date - CURRENT_DATE AS days_left
   FROM memberships m
   JOIN clients c ON c.id = m.client_id
   JOIN membership_types mt ON mt.id = m.membership_type_id

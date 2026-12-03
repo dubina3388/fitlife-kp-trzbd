@@ -8,8 +8,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = os.getenv("FITLIFE_URL", "http://localhost:8080")
-CREDS = {"admin": "Admin123!", "manager": "Manager123!", "trainer": "Trainer123!", "client": "Client123!",
-         "analyst": "Analyst123!"}
+CREDS = {"director": "Director123!", "club_admin": "Admin123!", "accountant": "Account123!",
+         "trainer": "Trainer123!", "client": "Client123!"}
 
 
 def _env():
@@ -59,7 +59,7 @@ def new_client(api, tokens):
     """Создаёт уникального клиента через API и возвращает его id."""
     import random
     n = random.randint(100000, 999999)
-    r = api.post("/api/clients", headers=tokens["manager"], json={
+    r = api.post("/api/clients", headers=tokens["club_admin"], json={
         "last_name": "Тестовый", "first_name": "Клиент", "birth_date": "1995-05-05", "gender": "F",
         "phone": f"+7 (916) {n % 1000:03d}-{n % 100:02d}-11", "email": f"pytest{n}@mail.ru"})
     assert r.status_code == 201, r.text

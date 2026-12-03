@@ -9,14 +9,14 @@ ENTITIES = ["clients", "trainers", "halls", "activity_types", "membership_types"
 
 @pytest.mark.parametrize("entity", ENTITIES)
 def test_list_every_registry(api, tokens, entity):
-    r = api.get(f"/api/{entity}", headers=tokens["admin"], params={"size": 5})
+    r = api.get(f"/api/{entity}", headers=tokens["director"], params={"size": 5})
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["total"] >= 1 and len(body["rows"]) <= 5
 
 
 def test_search_filter_sort_pagination(api, tokens):
-    r = api.get("/api/clients", headers=tokens["manager"],
+    r = api.get("/api/clients", headers=tokens["club_admin"],
                 params={"q": "ов", "f_status": "ACTIVE", "sort": "-birth_date,full_name", "page": 2, "size": 10})
     assert r.status_code == 200
     rows = r.json()["rows"]
@@ -27,13 +27,13 @@ def test_search_filter_sort_pagination(api, tokens):
 
 def test_period_filter(api, tokens):
     f = (date.today() - timedelta(days=30)).isoformat()
-    r = api.get("/api/payments", headers=tokens["manager"], params={"date_from": f, "size": 100})
+    r = api.get("/api/payments", headers=tokens["club_admin"], params={"date_from": f, "size": 100})
     assert r.status_code == 200
     assert all(row["paid_at"][:10] >= f for row in r.json()["rows"])
 
 
 def test_crud_cycle_hall(api, tokens):
-    h = tokens["admin"]
+    h = tokens["director"]
     r = api.post("/api/halls", headers=h, json={"name": "Тестовый зал PyTest", "hall_type": "STUDIO", "capacity": 15})
     assert r.status_code == 201, r.text
     hid = r.json()["id"]
@@ -48,12 +48,12 @@ def test_create_with_empty_optional_fields_like_ui_form(api, tokens):
     """Форма интерфейса отправляет все поля, пустые — как null: должны примениться значения по умолчанию."""
     import random
     n = random.randint(10 ** 5, 10 ** 6)
-    r = api.post("/api/clients", headers=tokens["manager"], json={
+    r = api.post("/api/clients", headers=tokens["club_admin"], json={
         "card_number": None, "last_name": "Формина", "first_name": "Ольга", "middle_name": None,
         "birth_date": "1994-03-12", "gender": "F", "phone": "+7 (915) 222-33-44", "passport": None,
         "email": f"form{n}@mail.ru", "status": None, "notes": None})
     assert r.status_code == 201, r.text
-    c = api.get(f"/api/clients/{r.json()['id']}", headers=tokens["manager"]).json()
+    c = api.get(f"/api/clients/{r.json()['id']}", headers=tokens["club_admin"]).json()
     assert c["status"] == "ACTIVE" and c["card_number"].startswith("FL")
 
 
@@ -61,20 +61,20 @@ def test_import_accepts_label_abbreviations(api, tokens):
     import random
     n = random.randint(10 ** 5, 10 ** 6)
     text = f"Фамилия;Имя;Дата рождения;Пол;Телефон;E-mail\nСокращёнова;Анна;01.01.1990;Ж;+7 (900) 123-45-67;abbr{n}@mail.ru\n"
-    r = api.post("/api/clients/import", headers=tokens["manager"], files={"file": ("a.csv", text.encode(), "text/csv")})
+    r = api.post("/api/clients/import", headers=tokens["club_admin"], files={"file": ("a.csv", text.encode(), "text/csv")})
     assert r.json()["valid"] == 1 and r.json()["preview"][0]["gender"] == "F"
 
 
 def test_validation_errors_are_readable(api, tokens):
-    r = api.post("/api/clients", headers=tokens["manager"], json={"last_name": "123", "gender": "X"})
+    r = api.post("/api/clients", headers=tokens["club_admin"], json={"last_name": "123", "gender": "X"})
     assert r.status_code == 422
     det = r.json()["error"]["details"]
     assert {"last_name", "gender", "birth_date", "phone"} <= set(det)
 
 
 def test_unique_violation_message(api, tokens, new_client):
-    email = api.get(f"/api/clients/{new_client}", headers=tokens["admin"]).json()["email"]
-    r = api.post("/api/clients", headers=tokens["manager"], json={
+    email = api.get(f"/api/clients/{new_client}", headers=tokens["director"]).json()["email"]
+    r = api.post("/api/clients", headers=tokens["club_admin"], json={
         "last_name": "Дубль", "first_name": "Клиент", "birth_date": "1990-01-01", "gender": "M",
         "phone": "+7 (900) 000-00-00", "email": email})
     assert r.status_code == 409
@@ -82,7 +82,7 @@ def test_unique_violation_message(api, tokens, new_client):
 
 
 def test_sell_checkin_checkout_flow(api, tokens, new_client):
-    m = tokens["manager"]
+    m = tokens["club_admin"]
     r = api.post("/api/memberships/sell", headers=m, json={"client_id": new_client, "membership_type_id": 7, "method": "CASH"})
     assert r.status_code == 201, r.text
     ms = r.json()
@@ -98,12 +98,12 @@ def test_sell_checkin_checkout_flow(api, tokens, new_client):
 
 
 def test_checkin_without_membership_denied(api, tokens, new_client):
-    r = api.post("/api/visits/checkin", headers=tokens["manager"], json={"client_id": new_client})
+    r = api.post("/api/visits/checkin", headers=tokens["club_admin"], json={"client_id": new_client})
     assert r.status_code == 422 and r.json()["error"]["code"] == "FL052"
 
 
 def test_freeze_membership(api, tokens, new_client):
-    m = tokens["manager"]
+    m = tokens["club_admin"]
     ms = api.post("/api/memberships/sell", headers=m, json={"client_id": new_client, "membership_type_id": 3}).json()
     r = api.post(f"/api/memberships/{ms['id']}/freeze", headers=m, json={"days": 5, "reason": "Командировка"})
     assert r.status_code == 200, r.text
@@ -115,7 +115,7 @@ def test_freeze_membership(api, tokens, new_client):
 
 
 def test_booking_rules(api, tokens, new_client):
-    m = tokens["manager"]
+    m = tokens["club_admin"]
     api.post("/api/memberships/sell", headers=m, json={"client_id": new_client, "membership_type_id": 2})
     s = api.get("/api/sessions", headers=m, params={"f_status": "PLANNED", "sort": "starts_at", "order": "asc",
                                                    "date_from": (date.today() + timedelta(days=2)).isoformat(),
@@ -130,7 +130,7 @@ def test_booking_rules(api, tokens, new_client):
 
 
 def test_session_overlap_and_qualification(api, tokens):
-    a = tokens["admin"]
+    a = tokens["director"]
     day = (date.today() + timedelta(days=20)).isoformat()
     ok = api.post("/api/sessions", headers=a, json={"activity_type_id": 4, "trainer_id": 3, "hall_id": 2,
                                                     "starts_at": f"{day} 14:00", "capacity": 15})
@@ -150,20 +150,20 @@ def test_session_overlap_and_qualification(api, tokens):
 @pytest.mark.parametrize("name", ["revenue", "revenue_methods", "sales", "trainer_load", "hall_load", "attendance",
                                   "expiring"])
 def test_reports(api, tokens, name):
-    r = api.get(f"/api/reports/{name}", headers=tokens["analyst"], params={"date_from": "2025-01-01"})
+    r = api.get(f"/api/reports/{name}", headers=tokens["director"], params={"date_from": "2025-01-01"})
     assert r.status_code == 200
     assert "rows" in r.json()
-    csv_r = api.get(f"/api/reports/{name}", headers=tokens["analyst"], params={"format": "csv"})
+    csv_r = api.get(f"/api/reports/{name}", headers=tokens["director"], params={"format": "csv"})
     assert csv_r.status_code == 200 and csv_r.text.startswith("﻿")
 
 
 def test_dashboard(api, tokens):
-    k = api.get("/api/reports/dashboard", headers=tokens["manager"]).json()
+    k = api.get("/api/reports/dashboard", headers=tokens["club_admin"]).json()
     assert k["active_memberships"] > 0 and k["revenue_month"] > 0
 
 
 def test_export_csv(api, tokens):
-    r = api.get("/api/memberships/export", headers=tokens["manager"], params={"f_status": "ACTIVE"})
+    r = api.get("/api/memberships/export", headers=tokens["club_admin"], params={"f_status": "ACTIVE"})
     assert r.status_code == 200
     lines = r.text.strip().splitlines()
     assert lines[0].lstrip("﻿").startswith("№;Карта;Клиент")
@@ -171,7 +171,7 @@ def test_export_csv(api, tokens):
 
 
 def test_import_preview_and_commit(api, tokens):
-    h = tokens["manager"]
+    h = tokens["club_admin"]
     good = "Фамилия;Имя;Дата рождения;Пол;Телефон;E-mail\n" \
            "Импортов;Иван;01.02.1990;M;+7 (911) 111-22-33;imp1_{n}@mail.ru\n" \
            "Импортова;Анна;03.04.1992;Женский;+7 (911) 111-22-44;imp2_{n}@mail.ru\n"
@@ -187,7 +187,7 @@ def test_import_preview_and_commit(api, tokens):
 
 
 def test_import_is_atomic(api, tokens):
-    h = tokens["admin"]
+    h = tokens["director"]
     before = api.get("/api/halls", headers=h).json()["total"]
     # вторая строка дублирует название первой — БД отклонит, весь импорт откатывается
     csv_text = "name;hall_type;capacity\nАтомарный зал;STUDIO;10\nАтомарный зал;STUDIO;12\n"
@@ -200,7 +200,7 @@ def test_import_is_atomic(api, tokens):
 
 def test_import_reports_row_errors(api, tokens):
     bad = "Фамилия;Имя;Дата рождения;Пол;Телефон\nОк;Ок;01.01.1990;M;+7 (900) 111-11-11\n;Без фамилии;99.99.1990;Z;123\n"
-    r = api.post("/api/clients/import", headers=tokens["manager"], files={"file": ("c.csv", bad.encode(), "text/csv")})
+    r = api.post("/api/clients/import", headers=tokens["club_admin"], files={"file": ("c.csv", bad.encode(), "text/csv")})
     errs = r.json()["errors"]
     assert {e["row"] for e in errs} == {3}
     assert {"last_name", "birth_date", "gender", "phone"} <= {e["field"] for e in errs}
@@ -216,7 +216,7 @@ def test_user_settings_persist_on_server(api, tokens):
 
 
 def test_saved_filters(api, tokens):
-    h = tokens["manager"]
+    h = tokens["club_admin"]
     r = api.post("/api/me/filters", headers=h, json={"section": "clients", "name": "PyTest", "params": {"q": "ов"}})
     fid = r.json()["id"]
     assert any(f["id"] == fid for f in api.get("/api/me/filters", headers=h, params={"section": "clients"}).json())
@@ -237,10 +237,10 @@ def test_client_cabinet_and_self_booking(api, tokens):
 
 
 def test_audit_history_written(api, tokens, new_client):
-    h = tokens["admin"]
-    api.put(f"/api/clients/{new_client}", headers=tokens["manager"], json={"notes": "изменено тестом"})
+    h = tokens["director"]
+    api.put(f"/api/clients/{new_client}", headers=tokens["club_admin"], json={"notes": "изменено тестом"})
     hist = api.get(f"/api/clients/{new_client}/history", headers=h).json()
-    assert hist[0]["operation"] == "UPDATE" and hist[0]["changed_by"] == "manager"
+    assert hist[0]["operation"] == "UPDATE" and hist[0]["changed_by"] == "club_admin"
     assert hist[0]["new_data"]["notes"] == "изменено тестом" and hist[0]["old_data"]["notes"] is None
     assert "phone_enc" not in hist[0]["new_data"]
 
