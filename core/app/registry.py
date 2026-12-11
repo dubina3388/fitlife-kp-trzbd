@@ -58,7 +58,7 @@ class Entity:
 STATUS_CLIENT = {"ACTIVE": "Активен", "BLOCKED": "Заблокирован"}
 STATUS_MEMB = {"ACTIVE": "Активен", "FROZEN": "Заморожен", "EXPIRED": "Истёк", "CANCELLED": "Отменён"}
 STATUS_SESSION = {"PLANNED": "Запланировано", "DONE": "Проведено", "CANCELLED": "Отменено"}
-STATUS_BOOKING = {"BOOKED": "Записан", "ATTENDED": "Пришёл", "CANCELLED": "Отменена", "NO_SHOW": "Не пришёл"}
+STATUS_BOOKING = {"BOOKED": "Записан", "CANCELLED": "Отменена"}
 STATUS_PAY = {"PAID": "Оплачен", "REFUNDED": "Возвращён"}
 METHODS = {"CASH": "Наличные", "CARD": "Карта", "ONLINE": "Онлайн"}
 HALL_TYPES = {"GYM": "Тренажёрный", "STUDIO": "Студия", "POOL": "Бассейн", "MARTIAL": "Единоборства"}
@@ -192,10 +192,13 @@ reg(Entity(
             F("hall_id", "Зал", "ref", required=True, ref="halls"),
             F("starts_at", "Начало", "datetime", required=True),
             F("capacity", "Мест", "int", required=True, min_val=1, max_val=200),
+            F("description", "Программа занятия", "text", max=500),
+            F("materials_url", "Видеоряд (ссылка)", pattern=r"^https?://.+$",
+              pattern_msg="ссылка http(s)://…"),
             F("status", "Статус", "enum", choices=STATUS_SESSION)],
     columns=[("starts_at", "Начало"), ("activity_name", "Занятие"), ("trainer_name", "Тренер"),
              ("hall_name", "Зал"), ("capacity", "Мест"), ("booked", "Записано"), ("free_places", "Свободно"),
-             ("load_pct", "Загрузка, %"), ("status", "Статус")],
+             ("load_pct", "Загрузка, %"), ("equipment_list", "Оборудование"), ("status", "Статус")],
     search=["activity_name", "trainer_name", "hall_name"],
     filters={"status": "Статус", "hall_id": "Зал", "trainer_id": "Тренер", "activity_type_id": "Занятие"},
     date_field="starts_at", default_sort="starts_at", default_order="asc",
@@ -236,17 +239,22 @@ reg(Entity(
 ))
 
 reg(Entity(
-    "equipment", "Оборудование", "equipment", "v_equipment",
-    fields=[F("hall_id", "Зал", "ref", required=True, ref="halls"),
+    "equipment", "Оборудование (ОС)", "equipment", "v_equipment",
+    fields=[F("hall_id", "Зал закрепления", "ref", required=True, ref="halls"),
             F("name", "Наименование", required=True, max=100),
             F("inv_number", "Инв. номер", required=True, pattern=r"^INV-\d{5}$", pattern_msg="формат INV-00001"),
             F("status", "Состояние", "enum", required=True, choices=EQUIP_STATUS),
-            F("purchase_date", "Дата покупки", "date", required=True),
+            F("purchase_date", "Ввод в эксплуатацию", "date", required=True),
+            F("cost", "Первоначальная стоимость, ₽", "num", required=True, min_val=1, max_val=100000000),
+            F("useful_life_months", "Срок полезного использования, мес", "int", required=True,
+              min_val=12, max_val=360),
             F("last_service_date", "Последнее ТО", "date")],
     columns=[("inv_number", "Инв. №"), ("name", "Наименование"), ("hall_name", "Зал"), ("status", "Состояние"),
-             ("purchase_date", "Куплено"), ("last_service_date", "ТО"), ("service_due", "Нужно ТО")],
+             ("cost", "Стоимость"), ("monthly_depreciation", "Амортизация/мес"),
+             ("residual_value", "Остаточная стоимость"), ("last_service_date", "ТО"), ("service_due", "Нужно ТО")],
     search=["name", "inv_number", "hall_name"], filters={"status": "Состояние", "hall_id": "Зал"},
     default_sort="inv_number", default_order="asc", importable=True,
+    title_expr="name || ' (' || inv_number || ')'",
 ))
 
 reg(Entity(

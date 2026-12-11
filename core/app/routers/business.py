@@ -1,5 +1,5 @@
 """Бизнес-операции: вызывают хранимые процедуры и функции СУБД в транзакциях."""
-from datetime import date
+from datetime import date, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends
@@ -27,6 +27,11 @@ class FreezeIn(BaseModel):
     reason: str = Field(..., min_length=3, max_length=200)
 
 
+class SelfBuyIn(BaseModel):
+    membership_type_id: int = Field(..., gt=0, description="Тариф")
+    start_date: date = Field(default_factory=date.today)
+
+
 class ReasonIn(BaseModel):
     reason: str = Field(..., min_length=3, max_length=200)
 
@@ -36,11 +41,11 @@ class PayIn(BaseModel):
 
 
 class BookIn(BaseModel):
-    client_id: int | None = Field(None, gt=0, description="Для менеджера; клиент записывается сам")
+    client_id: int | None = Field(None, gt=0, description="Для администратора клуба; клиент записывается сам")
 
 
-class MarkIn(BaseModel):
-    status: Literal["ATTENDED", "NO_SHOW"]
+class EquipmentIn(BaseModel):
+    equipment_ids: list[int] = Field(default_factory=list)
 
 
 class CheckIn(BaseModel):
@@ -63,9 +68,27 @@ def sell(body: SellIn, user: CurrentUser = Depends(require_op("sell_membership")
     return JSONResponse(jsonable_encoder(row), status_code=201)
 
 
-@router.post("/memberships/{membership_id}/freeze", summary="Заморозка абонемента")
+@router.post("/me/buy", status_code=201, summary="Онлайн-покупка абонемента клиентом (самостоятельно)")
+def self_buy(body: SelfBuyIn, user: CurrentUser = Depends(require_op("buy_self"))):
+    if not user.client_id:
+        raise ApiError(403, "FORBIDDEN", "Учётная запись не связана с клиентом")
+    with tx(user.login, user.ip) as cur:
+        cur.execute("SELECT fn_sell_membership(%s, %s, %s, 'ONLINE', NULL) AS id",
+                    (user.client_id, body.membership_type_id, body.start_date))
+        mid = cur.fetchone()["id"]
+        cur.execute("SELECT * FROM v_memberships WHERE id = %s", [mid])
+        row = cur.fetchone()
+    return JSONResponse(jsonable_encoder(row), status_code=201)
+
+
+@router.post("/memberships/{membership_id}/freeze", summary="Заморозка абонемента на N дней (лимит — в тарифе)")
 def freeze(membership_id: int, body: FreezeIn, user: CurrentUser = Depends(require_op("freeze_membership"))):
     with tx(user.login, user.ip) as cur:
+        if user.role == "client":
+            cur.execute("SELECT client_id FROM memberships WHERE id = %s", [membership_id])
+            m = cur.fetchone()
+            if not m or m["client_id"] != user.client_id:
+                raise ApiError(403, "FORBIDDEN", "Можно заморозить только свой абонемент")
         cur.execute("CALL sp_freeze_membership(%s, %s, %s, %s, %s)",
                     (membership_id, body.date_from, body.days, body.reason, user.id))
         cur.execute("SELECT * FROM v_memberships WHERE id = %s", [membership_id])
@@ -78,6 +101,11 @@ def freezes(membership_id: int, user: CurrentUser = Depends(current_user)):
     if not user.can("memberships", "r"):
         raise ApiError(403, "FORBIDDEN", "Недостаточно прав для этой операции")
     with tx(user.login, user.ip) as cur:
+        if user.role == "client":
+            cur.execute("SELECT client_id FROM memberships WHERE id = %s", [membership_id])
+            m = cur.fetchone()
+            if not m or m["client_id"] != user.client_id:
+                raise ApiError(403, "FORBIDDEN", "Доступны только свои абонементы")
         cur.execute("SELECT date_from, date_to, reason, created_at FROM membership_freezes"
                     " WHERE membership_id = %s ORDER BY date_from", [membership_id])
         return JSONResponse(jsonable_encoder(cur.fetchall()))
@@ -91,7 +119,7 @@ def refresh(user: CurrentUser = Depends(require_op("refresh_statuses"))):
     return {"expired": r["p_expired"], "unfrozen": r["p_unfrozen"]}
 
 
-@router.post("/payments/{payment_id}/refund", summary="Возврат платежа (только администратор)")
+@router.post("/payments/{payment_id}/refund", summary="Возврат платежа (только управляющий)")
 def refund(payment_id: int, body: ReasonIn, user: CurrentUser = Depends(require_op("refund_payment"))):
     with tx(user.login, user.ip) as cur:
         cur.execute("CALL sp_refund_payment(%s, %s, %s)", (payment_id, body.reason, user.id))
@@ -151,23 +179,39 @@ def cancel_booking(booking_id: int, user: CurrentUser = Depends(current_user)):
     return {"id": booking_id, "status": "CANCELLED"}
 
 
-@router.post("/bookings/{booking_id}/mark", summary="Отметка присутствия на занятии")
-def mark(booking_id: int, body: MarkIn, user: CurrentUser = Depends(require_op("mark_attendance"))):
+@router.put("/sessions/{session_id}/equipment", summary="Оборудование занятия (связь М:М, выбирает тренер)")
+def set_equipment(session_id: int, body: EquipmentIn, user: CurrentUser = Depends(current_user)):
+    if not user.can("sessions", "u"):
+        raise ApiError(403, "FORBIDDEN", "Недостаточно прав для этой операции")
     with tx(user.login, user.ip) as cur:
-        cur.execute("SELECT b.status, s.trainer_id, s.starts_at FROM bookings b JOIN group_sessions s"
-                    " ON s.id = b.session_id WHERE b.id = %s FOR UPDATE OF b", [booking_id])
-        b = cur.fetchone()
-        if not b:
-            raise ApiError(404, "NOT_FOUND", "Запись не найдена")
-        if user.role == "trainer" and b["trainer_id"] != user.trainer_id:
-            raise ApiError(403, "FORBIDDEN", "Отмечать можно только на своих занятиях")
-        if b["status"] == "CANCELLED":
-            raise ApiError(422, "FL048", "Запись отменена")
-        cur.execute("UPDATE bookings SET status = %s WHERE id = %s", (body.status, booking_id))
-    return {"id": booking_id, "status": body.status}
+        cur.execute("SELECT trainer_id, hall_id FROM group_sessions WHERE id = %s", [session_id])
+        s = cur.fetchone()
+        if not s:
+            raise ApiError(404, "NOT_FOUND", "Занятие не найдено")
+        if user.role == "trainer" and s["trainer_id"] != user.trainer_id:
+            raise ApiError(403, "FORBIDDEN", "Изменять можно только свои занятия")
+        if body.equipment_ids:
+            cur.execute("SELECT count(*) AS n FROM equipment WHERE id = ANY(%s) AND hall_id = %s",
+                        (body.equipment_ids, s["hall_id"]))
+            if cur.fetchone()["n"] != len(set(body.equipment_ids)):
+                raise ApiError(422, "FL082", "Оборудование должно быть закреплено за залом занятия")
+        cur.execute("DELETE FROM session_equipment WHERE session_id = %s AND NOT (equipment_id = ANY(%s))",
+                    (session_id, body.equipment_ids))
+        for eid in body.equipment_ids:
+            cur.execute("INSERT INTO session_equipment VALUES (%s, %s) ON CONFLICT DO NOTHING", (session_id, eid))
+    return {"session_id": session_id, "equipment_ids": body.equipment_ids}
 
 
-@router.post("/sessions/{session_id}/complete", summary="Завершить занятие (неотмеченные -> NO_SHOW)")
+@router.get("/sessions/{session_id}/equipment", summary="Оборудование занятия")
+def get_equipment(session_id: int, user: CurrentUser = Depends(current_user)):
+    if not user.can("sessions", "r"):
+        raise ApiError(403, "FORBIDDEN", "Недостаточно прав для этой операции")
+    with tx(user.login, user.ip) as cur:
+        cur.execute("SELECT equipment_id FROM session_equipment WHERE session_id = %s", [session_id])
+        return [r["equipment_id"] for r in cur.fetchall()]
+
+
+@router.post("/sessions/{session_id}/complete", summary="Завершить занятие (проводится независимо от числа записавшихся)")
 def complete(session_id: int, user: CurrentUser = Depends(require_op("complete_session"))):
     with tx(user.login, user.ip) as cur:
         if user.role == "trainer":
@@ -177,6 +221,23 @@ def complete(session_id: int, user: CurrentUser = Depends(require_op("complete_s
                 raise ApiError(403, "FORBIDDEN", "Завершать можно только свои занятия")
         cur.execute("CALL sp_complete_session(%s)", [session_id])
     return {"id": session_id, "status": "DONE"}
+
+
+@router.post("/personal_trainings/{pt_id}/complete", summary="Завершить персональную тренировку (тренер — только свою)")
+def complete_pt(pt_id: int, user: CurrentUser = Depends(require_op("complete_session"))):
+    with tx(user.login, user.ip) as cur:
+        cur.execute("SELECT trainer_id, status, starts_at FROM personal_trainings WHERE id = %s FOR UPDATE", [pt_id])
+        p = cur.fetchone()
+        if not p:
+            raise ApiError(404, "NOT_FOUND", "Тренировка не найдена")
+        if user.role == "trainer" and p["trainer_id"] != user.trainer_id:
+            raise ApiError(403, "FORBIDDEN", "Завершать можно только свои тренировки")
+        if p["status"] != "PLANNED" or p["starts_at"] > datetime.now(p["starts_at"].tzinfo):
+            raise ApiError(422, "FL061", "Завершить можно только начавшуюся запланированную тренировку")
+        cur.execute("UPDATE personal_trainings SET status = 'DONE' WHERE id = %s", [pt_id])
+    return {"id": pt_id, "status": "DONE"}
+
+
 
 
 @router.get("/sessions/{session_id}/bookings", summary="Список записанных на занятие")
@@ -190,6 +251,9 @@ def session_bookings(session_id: int, user: CurrentUser = Depends(current_user))
         if user.role == "trainer":
             q += " AND trainer_id = %s"
             params.append(user.trainer_id or -1)
+        elif user.role == "client":
+            q += " AND client_id = %s"
+            params.append(user.client_id or -1)
         cur.execute(q + " ORDER BY client_name", params)
         return JSONResponse(jsonable_encoder(cur.fetchall()))
 
@@ -212,8 +276,10 @@ def checkin(body: CheckIn, user: CurrentUser = Depends(require_op("checkin"))):
         cid = _resolve_client(cur, body)
         cur.execute("SELECT fn_checkin(%s) AS id", [cid])
         vid = cur.fetchone()["id"]
-        cur.execute("SELECT v.*, vc.active_until, vc.visits_left FROM v_visits v JOIN v_clients vc"
-                    " ON vc.id = v.client_id WHERE v.id = %s", [vid])
+        cur.execute("SELECT v.id, v.client_id, v.card_number, v.client_name, v.checkin_at, v.checkout_at,"
+                    " v.duration_min, m.visits_left, m.end_date AS active_until, mt.name AS type_name FROM v_visits v"
+                    " JOIN memberships m ON m.id = v.membership_id"
+                    " JOIN membership_types mt ON mt.id = m.membership_type_id WHERE v.id = %s", [vid])
         row = cur.fetchone()
     return JSONResponse(jsonable_encoder(row), status_code=201)
 

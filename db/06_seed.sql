@@ -204,15 +204,12 @@ SELECT act, tr, hp.hall_id, st, st + make_interval(mins => a.duration_min),
    AND (extract(isodow FROM day) < 7 OR k IN (1, 2));
 ALTER TABLE group_sessions ENABLE TRIGGER trg_audit_group_sessions;
 
--- ===== Записи на занятия =====
+-- ===== Записи на занятия (статусы только BOOKED / CANCELLED — присутствие не отмечается) =====
 ALTER TABLE bookings DISABLE TRIGGER trg_audit_bookings;
 INSERT INTO bookings(session_id, client_id, status, created_at)
 SELECT s.id, cl.id,
-       CASE WHEN s.status = 'PLANNED' THEN 'BOOKED'
-            WHEN s.status = 'CANCELLED' THEN 'CANCELLED'
-            WHEN (s.id + cl.id) % 20 = 0 THEN 'CANCELLED'
-            WHEN (s.id + cl.id) % 9 = 0 THEN 'NO_SHOW'
-            ELSE 'ATTENDED' END,
+       CASE WHEN s.status = 'CANCELLED' OR (s.id + cl.id) % 20 = 0 THEN 'CANCELLED'
+            ELSE 'BOOKED' END,
        s.starts_at - interval '1 day' * (1 + (s.id + cl.id) % 3)
   FROM group_sessions s
   CROSS JOIN LATERAL (
@@ -256,14 +253,24 @@ INSERT INTO visits(client_id, membership_id, checkin_at)
 SELECT m.client_id, m.id, now() - interval '40 minutes'
   FROM memberships m WHERE m.status = 'ACTIVE' AND m.client_id = 2 LIMIT 1;
 
--- ===== Оборудование =====
-INSERT INTO equipment(hall_id, name, inv_number, status, purchase_date, last_service_date)
+-- ===== Оборудование (основные средства: стоимость и срок полезного использования ведёт бухгалтер) =====
+INSERT INTO equipment(hall_id, name, inv_number, status, purchase_date, cost, useful_life_months,
+                      last_service_date, created_by)
 SELECT h, nm, 'INV-' || lpad(g::text, 5, '0'),
        CASE WHEN g % 17 = 0 THEN 'REPAIR' WHEN g % 29 = 0 THEN 'DECOMMISSIONED' ELSE 'OK' END,
-       DATE '2020-01-15' + (g * 37) % 1500,
-       DATE '2020-01-15' + (g * 37) % 1500 + 30 + (g * 53) % 300
+       pd,
+       CASE h WHEN 1 THEN 85000 + (g % 7) * 15000
+              WHEN 6 THEN 180000 + (g % 5) * 25000
+              WHEN 3 THEN 95000 + (g % 4) * 10000
+              WHEN 4 THEN 25000 + (g % 3) * 5000
+              WHEN 2 THEN 6000 + (g % 3) * 1500
+              ELSE 12000 + (g % 3) * 2000 END,
+       CASE WHEN h IN (1, 6, 3) THEN 84 ELSE 36 END,
+       pd + 30 + (g * 53) % 300,
+       (SELECT id FROM users WHERE login = 'accountant')
   FROM generate_series(1, 60) g
   CROSS JOIN LATERAL (SELECT (ARRAY[1,1,1,1,6,6,2,3,4,5])[1 + g % 10] AS h) hh
+  CROSS JOIN LATERAL (SELECT DATE '2020-01-15' + (g * 37) % 1500 AS pd) d
   CROSS JOIN LATERAL (SELECT CASE h
         WHEN 1 THEN (ARRAY['Силовая рама','Скамья регулируемая','Тренажёр «Жим ногами»','Блочная станция','Гантельный ряд'])[1 + g % 5]
         WHEN 6 THEN (ARRAY['Беговая дорожка','Эллиптический тренажёр','Гребной тренажёр'])[1 + g % 3]
@@ -271,6 +278,21 @@ SELECT h, nm, 'INV-' || lpad(g::text, 5, '0'),
         WHEN 3 THEN 'Велотренажёр для сайкла'
         WHEN 4 THEN 'Боксёрский мешок'
         ELSE 'Аквагантели (комплект)' END AS nm) n;
+
+-- ===== Связь занятий с оборудованием (М:М): тренер указывает используемое оборудование =====
+ALTER TABLE session_equipment DISABLE TRIGGER trg_audit_session_equipment;
+INSERT INTO session_equipment(session_id, equipment_id)
+SELECT s.id, e.id
+  FROM group_sessions s
+  JOIN LATERAL (SELECT id FROM equipment
+                 WHERE hall_id = s.hall_id AND status = 'OK'
+                 ORDER BY md5(id::text || s.id::text) LIMIT 2) e ON TRUE
+ WHERE s.status <> 'CANCELLED'
+   AND NOT EXISTS (SELECT 1 FROM session_equipment se
+                     JOIN group_sessions s2 ON s2.id = se.session_id AND s2.status <> 'CANCELLED'
+                    WHERE se.equipment_id = e.id
+                      AND tstzrange(s2.starts_at, s2.ends_at) && tstzrange(s.starts_at, s.ends_at));
+ALTER TABLE session_equipment ENABLE TRIGGER trg_audit_session_equipment;
 
 -- обновить статусы по текущей дате
 CALL sp_refresh_membership_statuses();

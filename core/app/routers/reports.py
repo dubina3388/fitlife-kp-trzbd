@@ -13,6 +13,7 @@ from .crud import csv_response
 router = APIRouter(prefix="/api/reports", tags=["Отчёты и аналитика"])
 
 DOW = {1: "Пн", 2: "Вт", 3: "Ср", 4: "Чт", 5: "Пт", 6: "Сб", 7: "Вс"}
+ACCOUNTANT_REPORTS = {"equipment_assets"}
 
 REPORTS = {
     "revenue": {
@@ -67,6 +68,14 @@ REPORTS = {
                     ("email", "E-mail"), ("type_name", "Тариф"), ("end_date", "Окончание"),
                     ("days_left", "Осталось дней"), ("visits_left", "Посещений")],
     },
+    "equipment_assets": {
+        "title": "Основные средства по залам",
+        "sql": "SELECT hall_name, items, in_service, in_repair, cost, accumulated_depreciation, residual_value"
+               " FROM v_equipment_by_hall ORDER BY hall_name",
+        "columns": [("hall_name", "Зал"), ("items", "Единиц"), ("in_service", "Исправно"), ("in_repair", "В ремонте"),
+                    ("cost", "Первоначальная стоимость, ₽"), ("accumulated_depreciation", "Накопленная амортизация, ₽"),
+                    ("residual_value", "Остаточная стоимость, ₽")],
+    },
 }
 
 
@@ -88,11 +97,13 @@ def run_report(name: str, f: date, t: date):
 @router.get("", summary="Список доступных отчётов")
 def list_reports(user: CurrentUser = Depends(require("reports", "r"))):
     return [{"name": k, "title": v["title"], "columns": [{"key": c, "label": l} for c, l in v["columns"]]}
-            for k, v in REPORTS.items()]
+            for k, v in REPORTS.items() if user.role != "accountant" or k in ACCOUNTANT_REPORTS]
 
 
 @router.get("/dashboard", summary="Ключевые показатели (KPI)")
 def dashboard(user: CurrentUser = Depends(require("reports", "r"))):
+    if user.role == "accountant":
+        raise ApiError(403, "FORBIDDEN", "Дашборд доступен управляющему и администратору клуба")
     with tx(user.login, user.ip) as cur:
         cur.execute("""
             SELECT
@@ -120,6 +131,8 @@ def dashboard(user: CurrentUser = Depends(require("reports", "r"))):
 def report(name: str, date_from: date | None = None, date_to: date | None = None,
            format: str = Query("json", pattern="^(json|csv)$"),
            user: CurrentUser = Depends(require("reports", "r"))):
+    if user.role == "accountant" and name not in ACCOUNTANT_REPORTS:
+        raise ApiError(403, "FORBIDDEN", "Бухгалтеру доступен только отчёт по основным средствам")
     t = date_to or date.today()
     f = date_from or (t - timedelta(days=180))
     if format == "csv" and not user.can("reports", "e"):

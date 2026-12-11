@@ -33,10 +33,22 @@ def check(user: CurrentUser, e: Entity, action: str):
 
 
 def row_scope(e: Entity, user: CurrentUser) -> tuple[list, list]:
-    """Ограничение строк по роли (тренер видит записи и персональные тренировки только своих занятий)."""
+    """Ограничение строк по роли: тренер видит записи и персональные тренировки только своих занятий;
+    клиент — только свои абонементы, оплаты, посещения и записи (расписание доступно всем)."""
     if user.role == "trainer" and e.name in ("bookings", "personal_trainings"):
         return [sql.SQL("trainer_id = %s")], [user.trainer_id or -1]
+    if user.role == "client" and e.name in ("memberships", "payments", "visits", "bookings", "personal_trainings"):
+        return [sql.SQL("client_id = %s")], [user.client_id or -1]
     return [], []
+
+
+def write_scope(e: Entity, user: CurrentUser) -> tuple[list, list]:
+    """Ограничение изменения: тренер правит только свои занятия и тренировки."""
+    scope, sp = row_scope(e, user)
+    if user.role == "trainer" and e.name in ("sessions", "personal_trainings"):
+        scope.append(sql.SQL("trainer_id = %s"))
+        sp.append(user.trainer_id or -1)
+    return scope, sp
 
 
 def _filter_value(key: str, v: str):
@@ -178,6 +190,9 @@ def get_item(entity: str, item_id: int, user: CurrentUser = Depends(current_user
         row = cur.fetchone()
         if not row:
             raise ApiError(404, "NOT_FOUND", "Запись не найдена")
+        if e.name == "sessions":
+            cur.execute("SELECT description, materials_url FROM group_sessions WHERE id = %s", [item_id])
+            row.update(cur.fetchone())
         if e.name in ("clients", "trainers"):
             secret_cols = "fn_decrypt(phone_enc) AS phone" + (
                 ", fn_decrypt(passport_enc) AS passport" if e.name == "clients" else "")
@@ -189,8 +204,6 @@ def get_item(entity: str, item_id: int, user: CurrentUser = Depends(current_user
                 row["phone"] = row.get("phone_mask")
                 if e.name == "clients":
                     row["passport"] = "**** ******"
-        if e.name == "sessions":
-            row["starts_at"] = row["starts_at"]
         if e.name == "users":
             row["password"] = ""
     return JSONResponse(jsonable_encoder(row))
@@ -247,9 +260,32 @@ def create_item(entity: str, data: dict = Body(...), user: CurrentUser = Depends
     check(user, e, "c")
     if not e.creatable:
         raise ApiError(405, "NOT_ALLOWED", "Записи этого реестра создаются бизнес-операциями")
+    if user.role == "client":
+        raise ApiError(403, "FORBIDDEN", "Создание записей клиенту недоступно — используйте запись на занятия")
+    if user.role == "accountant" and e.name != "equipment":
+        raise ApiError(403, "FORBIDDEN", "Бухгалтер ведёт только учёт оборудования")
+    equipment_ids = None
+    if e.name == "sessions" and isinstance(data.get("equipment_ids"), list):
+        equipment_ids = [int(x) for x in data["equipment_ids"]]
+        data = {k: v for k, v in data.items() if k != "equipment_ids"}
     clean = validate(e, data)
+    if user.role == "trainer":
+        if e.name not in ("sessions", "personal_trainings"):
+            raise ApiError(403, "FORBIDDEN", "Тренер создаёт только занятия и персональные тренировки")
+        clean["trainer_id"] = user.trainer_id   # тренер создаёт занятия только для себя
+        clean.pop("status", None)               # новое занятие всегда PLANNED
     with tx(user.login, user.ip) as cur:
         new_id = insert_row(cur, e, clean)
+        if equipment_ids:
+            cur.execute("SELECT count(*) AS n FROM equipment WHERE id = ANY(%s) AND hall_id = %s",
+                        (equipment_ids, clean["hall_id"]))
+            if cur.fetchone()["n"] != len(set(equipment_ids)):
+                raise ApiError(422, "FL082", "Оборудование должно быть закреплено за залом занятия")
+            for eid in equipment_ids:
+                cur.execute("INSERT INTO session_equipment VALUES (%s, %s)", (new_id, eid))
+        if e.name in ("equipment", "sessions"):
+            cur.execute(sql.SQL("UPDATE {} SET created_by = %s WHERE id = %s").format(sql.Identifier(e.table)),
+                        (user.id, new_id))
     return {"id": new_id}
 
 
@@ -260,14 +296,26 @@ def update_item(entity: str, item_id: int, data: dict = Body(...), user: Current
     clean = validate(e, data, partial=True)
     if e.name == "users" and not clean.get("password"):
         clean.pop("password", None)
-    if user.role == "trainer" and e.name == "personal_trainings":
-        clean = {k: v for k, v in clean.items() if k == "status"}
+    if user.role == "client":
+        raise ApiError(403, "FORBIDDEN", "Изменение записей клиенту недоступно — используйте бизнес-операции")
+    if user.role == "accountant" and e.name != "equipment":
+        raise ApiError(403, "FORBIDDEN", "Бухгалтер ведёт только учёт оборудования")
+    if user.role == "trainer":
+        if e.name not in ("sessions", "personal_trainings"):
+            raise ApiError(403, "FORBIDDEN", "Тренер изменяет только свои занятия и тренировки")
+        if e.name == "personal_trainings":
+            clean = {k: v for k, v in clean.items() if k == "status"}
+        if e.name == "sessions":
+            if clean.get("trainer_id", user.trainer_id) != user.trainer_id:
+                raise ApiError(403, "FORBIDDEN", "Нельзя передать занятие другому тренеру")
+            if clean.get("status") not in (None, "DONE", "CANCELLED"):
+                raise ApiError(422, "VALIDATION", "Тренер может завершить или отменить своё занятие")
     if not clean:
         raise ApiError(422, "VALIDATION", "Нет данных для изменения")
     if e.name == "users" and item_id == user.id and (clean.get("is_active") is False or
-                                                     clean.get("role_code", "director") != "director"):
+                                                     clean.get("role_code", user.role) != user.role):
         raise ApiError(422, "SELF_LOCK", "Нельзя отключить или понизить собственную учётную запись")
-    scope, sp = row_scope(e, user)
+    scope, sp = write_scope(e, user)
     with tx(user.login, user.ip) as cur:
         cols = to_columns(e, clean)
         if e.name == "sessions":
@@ -286,10 +334,19 @@ def update_item(entity: str, item_id: int, data: dict = Body(...), user: Current
 def delete_item(entity: str, item_id: int, user: CurrentUser = Depends(current_user)):
     e = get_entity(entity)
     check(user, e, "d")
+    if user.role == "client":
+        raise ApiError(403, "FORBIDDEN", "Удаление записей клиенту недоступно")
+    if user.role == "accountant" and e.name != "equipment":
+        raise ApiError(403, "FORBIDDEN", "Бухгалтер ведёт только учёт оборудования")
+    if user.role == "trainer" and e.name not in ("sessions", "personal_trainings"):
+        raise ApiError(403, "FORBIDDEN", "Тренер удаляет только свои занятия и тренировки")
     if e.name == "users" and item_id == user.id:
         raise ApiError(422, "SELF_DELETE", "Нельзя удалить собственную учётную запись")
+    scope, sp = write_scope(e, user)
     with tx(user.login, user.ip) as cur:
-        cur.execute(sql.SQL("DELETE FROM {} WHERE id = %s").format(sql.Identifier(e.table)), [item_id])
+        q = sql.SQL("DELETE FROM {} WHERE ").format(sql.Identifier(e.table))
+        q += sql.SQL(" AND ").join([sql.SQL("id = %s")] + scope)
+        cur.execute(q, [item_id] + sp)
         if cur.rowcount == 0:
             raise ApiError(404, "NOT_FOUND", "Запись не найдена")
     return {"id": item_id, "deleted": True}

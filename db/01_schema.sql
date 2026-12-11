@@ -169,7 +169,7 @@ CREATE TABLE group_sessions (
     ) WHERE (status <> 'CANCELLED')
 );
 
--- М:М клиенты × занятия
+-- М:М клиенты × занятия (присутствие не отмечается: занятие проводится независимо от числа записавшихся)
 CREATE TABLE bookings (
     id         SERIAL PRIMARY KEY,
     session_id INT NOT NULL REFERENCES group_sessions(id) ON DELETE CASCADE,

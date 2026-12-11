@@ -38,13 +38,14 @@ LANGUAGE sql AS $$
     FROM clients
 $$;
 
--- ===== Действительность абонемента (срок и статус; посещения не лимитируются) =====
+-- ===== Действительность абонемента (срок, статус, остаток посещений для лимитных тарифов) =====
 CREATE OR REPLACE FUNCTION fn_membership_is_valid(p_membership INT, p_on DATE DEFAULT CURRENT_DATE)
 RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
     SELECT EXISTS (
         SELECT 1 FROM memberships m
         WHERE m.id = p_membership AND m.status = 'ACTIVE'
           AND p_on BETWEEN m.start_date AND m.end_date
+          AND (m.visits_left IS NULL OR m.visits_left > 0)
           AND NOT EXISTS (SELECT 1 FROM membership_freezes f
                           WHERE f.membership_id = m.id AND p_on BETWEEN f.date_from AND f.date_to))
 $$;
@@ -114,8 +115,8 @@ BEGIN
             USING ERRCODE = 'FL015';
     END IF;
 
-    INSERT INTO memberships(client_id, membership_type_id, start_date, end_date, status, price_paid, sold_by)
-    VALUES (p_client, p_type, p_start, p_start + t.duration_days - 1, 'ACTIVE', t.price, p_operator)
+    INSERT INTO memberships(client_id, membership_type_id, start_date, end_date, status, visits_left, price_paid, sold_by)
+    VALUES (p_client, p_type, p_start, p_start + t.duration_days - 1, 'ACTIVE', t.visits_limit, t.price, p_operator)
     RETURNING id INTO mid;
 
     INSERT INTO payments(client_id, membership_id, amount, method, operator_id, comment)
@@ -126,14 +127,14 @@ BEGIN
     RETURN mid;
 END $$;
 
--- ===== Процедура 3: заморозка абонемента на период «с … по …» =====
+-- ===== Процедура 3: заморозка абонемента на N дней с даты начала =====
 CREATE OR REPLACE PROCEDURE sp_freeze_membership(
-    p_membership INT, p_from DATE, p_to DATE, p_reason TEXT, p_user INT)
+    p_membership INT, p_from DATE, p_days INT, p_reason TEXT, p_user INT)
 LANGUAGE plpgsql AS $$
 DECLARE
     m memberships%ROWTYPE;
     allowed INT;
-    days INT;
+    p_to DATE;
 BEGIN
     SELECT * INTO m FROM memberships WHERE id = p_membership FOR UPDATE;
     IF NOT FOUND THEN
@@ -143,16 +144,16 @@ BEGIN
         RAISE EXCEPTION 'Заморозить можно только активный абонемент (сейчас: %)', m.status
             USING ERRCODE = 'FL021';
     END IF;
-    IF p_from IS NULL OR p_to IS NULL OR p_to < p_from THEN
-        RAISE EXCEPTION 'Укажите период заморозки: дата окончания не раньше даты начала' USING ERRCODE = 'FL022';
+    IF p_days IS NULL OR p_days < 1 OR p_days > 90 THEN
+        RAISE EXCEPTION 'Число дней заморозки — от 1 до 90' USING ERRCODE = 'FL022';
     END IF;
-    IF p_from < CURRENT_DATE OR p_from > m.end_date THEN
+    IF p_from IS NULL OR p_from < CURRENT_DATE OR p_from > m.end_date THEN
         RAISE EXCEPTION 'Дата начала заморозки должна быть в периоде действия абонемента'
             USING ERRCODE = 'FL023';
     END IF;
-    days := p_to - p_from + 1;
+    p_to := p_from + p_days - 1;
     SELECT freeze_days INTO allowed FROM membership_types WHERE id = m.membership_type_id;
-    IF m.freeze_days_used + days > allowed THEN
+    IF m.freeze_days_used + p_days > allowed THEN
         RAISE EXCEPTION 'Превышен лимит заморозки по тарифу: доступно % дн.', allowed - m.freeze_days_used
             USING ERRCODE = 'FL024';
     END IF;
@@ -165,8 +166,8 @@ BEGIN
     VALUES (p_membership, p_from, p_to, coalesce(nullif(trim(p_reason), ''), 'По заявлению клиента'), p_user);
 
     UPDATE memberships
-       SET end_date = end_date + days,
-           freeze_days_used = freeze_days_used + days,
+       SET end_date = end_date + p_days,
+           freeze_days_used = freeze_days_used + p_days,
            status = CASE WHEN p_from <= CURRENT_DATE THEN 'FROZEN' ELSE status END
      WHERE id = p_membership;
 END $$;
@@ -268,6 +269,7 @@ BEGIN
 END $$;
 
 -- ===== Процедура 7: идентификация клиента на входе и выход =====
+-- Для лимитных тарифов одно посещение списывается при входе; при нулевом остатке проход запрещён.
 CREATE OR REPLACE FUNCTION fn_checkin(p_client INT) RETURNS BIGINT
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -282,9 +284,11 @@ BEGIN
     END IF;
     mid := fn_active_membership(p_client);
     IF mid IS NULL THEN
-        RAISE EXCEPTION 'Нет действующего абонемента (истёк, заморожен или не куплен) — проход запрещён'
+        RAISE EXCEPTION 'Нет действующего абонемента (истёк, заморожен, исчерпан или не куплен) — проход запрещён'
             USING ERRCODE = 'FL052';
     END IF;
+    UPDATE memberships SET visits_left = visits_left - 1
+     WHERE id = mid AND visits_left IS NOT NULL;
     INSERT INTO visits(client_id, membership_id) VALUES (p_client, mid) RETURNING id INTO vid;
     RETURN vid;
 END $$;
@@ -303,6 +307,7 @@ BEGIN
 END $$;
 
 -- ===== Процедура 8: завершение занятия тренером =====
+-- Занятие проводится независимо от числа записавшихся (оплата тренера — за часы).
 CREATE OR REPLACE PROCEDURE sp_complete_session(p_session INT)
 LANGUAGE plpgsql AS $$
 BEGIN

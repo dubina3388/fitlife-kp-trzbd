@@ -74,6 +74,38 @@ def login(body: LoginIn, request: Request):
     return {"access_token": token, "token_type": "bearer", "role": u["role_code"], "login": u["login"]}
 
 
+class RegisterIn(BaseModel):
+    login: str = Field(..., pattern=r"^[A-Za-z0-9_.]{3,50}$")
+    password: str = Field(..., min_length=8, max_length=128)
+    last_name: str = Field(..., min_length=1, max_length=60)
+    first_name: str = Field(..., min_length=1, max_length=60)
+    middle_name: str | None = Field(None, max_length=60)
+    birth_date: str
+    gender: Literal["M", "F"]
+    phone: str = Field(..., pattern=r"^\+?[78][\d\-\s()]{10,16}$")
+    email: str | None = Field(None, max_length=120)
+
+
+@router.post("/auth/register", status_code=201, tags=["Аутентификация"],
+             summary="Самостоятельная регистрация клиента (учётная запись + анкета + клубная карта)")
+def register(body: RegisterIn, request: Request):
+    from datetime import date as _date
+    validate_password_policy(body.password)
+    try:
+        birth = _date.fromisoformat(body.birth_date)
+    except ValueError:
+        raise ApiError(422, "VALIDATION", "Проверьте правильность заполнения полей",
+                       {"birth_date": "дата в формате ГГГГ-ММ-ДД"})
+    with tx(body.login, client_ip(request)) as cur:
+        cur.execute("SELECT fn_register_client(%s, %s, %s, %s, %s, %s, %s, %s, %s) AS id",
+                    (body.login, hash_password(body.password), body.last_name.strip(), body.first_name.strip(),
+                     (body.middle_name or "").strip() or None, birth, body.gender, body.phone, body.email))
+        cid = cur.fetchone()["id"]
+        cur.execute("SELECT card_number FROM clients WHERE id = %s", [cid])
+        card = cur.fetchone()["card_number"]
+    return {"client_id": cid, "card_number": card}
+
+
 @router.post("/auth/change-password", tags=["Аутентификация"], summary="Смена собственного пароля")
 def change_password(body: PasswordIn, user: CurrentUser = Depends(current_user)):
     validate_password_policy(body.new_password)
@@ -143,7 +175,8 @@ def cabinet(user: CurrentUser = Depends(current_user)):
     cid = user.client_id
     with tx(user.login, user.ip) as cur:
         cur.execute("SELECT id, card_number, full_name, birth_date, phone_mask, email, status,"
-                    " active_membership, active_until, visits_left FROM v_clients WHERE id = %s", [cid])
+                    " active_membership_id, active_membership, active_until, visits_left, active_status"
+                    " FROM v_clients WHERE id = %s", [cid])
         profile = cur.fetchone()
         cur.execute("SELECT id, type_name, start_date, end_date, visits_left, status, price_paid, freeze_days_left"
                     " FROM v_memberships WHERE client_id = %s ORDER BY start_date DESC", [cid])
@@ -158,8 +191,12 @@ def cabinet(user: CurrentUser = Depends(current_user)):
                     " FROM v_bookings WHERE client_id = %s AND starts_at >= now() - interval '30 days'"
                     " ORDER BY starts_at DESC", [cid])
         bookings = cur.fetchall()
+        cur.execute("SELECT f.membership_id, f.date_from, f.date_to, f.reason FROM membership_freezes f"
+                    " JOIN memberships m ON m.id = f.membership_id WHERE m.client_id = %s"
+                    " ORDER BY f.date_from DESC LIMIT 10", [cid])
+        freezes = cur.fetchall()
     return JSONResponse(jsonable_encoder({"profile": profile, "memberships": memberships, "payments": payments,
-                                          "visits": visits, "bookings": bookings}))
+                                          "visits": visits, "bookings": bookings, "freezes": freezes}))
 
 
 @router.get("/meta", summary="Описание реестров, доступных роли (для построения интерфейса)")
@@ -175,17 +212,26 @@ def meta(user: CurrentUser = Depends(current_user)):
 
 
 @router.get("/lookup/{entity}", summary="Справочник для выпадающих списков (id, подпись)")
-def lookup(entity: str, q: str | None = None, user: CurrentUser = Depends(current_user)):
+def lookup(entity: str, q: str | None = None, hall_id: int | None = None, only_ok: bool = False,
+           user: CurrentUser = Depends(current_user)):
     e = ENTITIES.get(entity)
     if not e or not (user.can(entity, "r") or entity in ("clients", "trainers", "halls", "activity_types",
-                                                           "membership_types") and user.role in ("director", "club_admin")):
+                                                           "membership_types") and user.role in ("director", "club_admin", "trainer")):
         raise ApiError(403, "FORBIDDEN", "Недостаточно прав для этой операции")
     from psycopg import sql
-    where, params = sql.SQL(""), []
+    where, params = [], []
     if q:
-        where = sql.SQL(" WHERE (" + e.title_expr + ") ILIKE %s")
-        params = [f"%{q[:50]}%"]
+        where.append(sql.SQL("(" + e.title_expr + ") ILIKE %s"))
+        params.append(f"%{q[:50]}%")
+    # выбор оборудования для занятия — только исправное, закреплённое за выбранным залом
+    if entity == "equipment":
+        if hall_id:
+            where.append(sql.SQL("hall_id = %s"))
+            params.append(hall_id)
+        if only_ok:
+            where.append(sql.SQL("status = 'OK'"))
+    clause = sql.SQL(" WHERE ") + sql.SQL(" AND ").join(where) if where else sql.SQL("")
     with tx(user.login, user.ip) as cur:
         cur.execute(sql.SQL("SELECT id, (" + e.title_expr + ") AS title FROM {}").format(sql.Identifier(e.table))
-                    + where + sql.SQL(" ORDER BY 2 LIMIT 50"), params)
+                    + clause + sql.SQL(" ORDER BY 2 LIMIT 100"), params)
         return cur.fetchall()

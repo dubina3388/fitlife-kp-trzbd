@@ -28,7 +28,7 @@ PERMISSIONS: dict[str, dict[str, str]] = {
         "personal_trainings": "rcue", "equipment": "r", "reports": "re", "ops": "rcu",
     },
     "accountant": {
-        "equipment": "rcuei", "halls": "r", "payments": "re", "memberships": "re",
+        "equipment": "rcudei", "halls": "r", "payments": "re", "memberships": "re",
         "clients": "re", "reports": "re", "ops": "r",
     },
     "trainer": {
@@ -37,7 +37,7 @@ PERMISSIONS: dict[str, dict[str, str]] = {
     },
     "client": {
         "sessions": "r", "activity_types": "r", "halls": "r", "trainers": "r", "membership_types": "r",
-        "memberships": "r", "payments": "r", "visits": "r", "bookings": "rcu",
+        "memberships": "r", "payments": "r", "visits": "r", "bookings": "r",
         "personal_trainings": "r",
     },
 }
@@ -45,12 +45,12 @@ PERMISSIONS: dict[str, dict[str, str]] = {
 # Бизнес-операции (ресурс "ops"): кто может выполнять
 OPERATIONS = {
     "sell_membership": {"director", "club_admin"},
+    "buy_self": {"client"},
     "freeze_membership": {"director", "club_admin", "client"},
     "refund_payment": {"director"},
     "checkin": {"director", "club_admin"},
     "book_any": {"director", "club_admin"},
     "book_self": {"client"},
-    "mark_attendance": {"director", "club_admin"},
     "complete_session": {"director", "club_admin", "trainer"},
     "refresh_statuses": {"director", "club_admin"},
     "pay_personal": {"director", "club_admin"},

@@ -6,7 +6,7 @@ SELECT c.id, c.card_number, c.last_name, c.first_name, c.middle_name,
        c.last_name || ' ' || c.first_name || coalesce(' ' || c.middle_name, '') AS full_name,
        c.birth_date, c.gender, c.phone_mask, c.email, c.status, c.registered_at, c.user_id,
        am.id AS active_membership_id, mt.name AS active_membership, am.end_date AS active_until,
-       am.status AS active_status
+       am.status AS active_status, am.visits_left
   FROM clients c
   LEFT JOIN LATERAL (
         SELECT m.* FROM memberships m
@@ -18,7 +18,8 @@ CREATE OR REPLACE VIEW v_memberships AS
 SELECT m.id, m.client_id, c.card_number,
        c.last_name || ' ' || c.first_name AS client_name,
        m.membership_type_id, mt.name AS type_name, m.start_date, m.end_date,
-       m.status, m.price_paid, m.freeze_days_used, mt.freeze_days - m.freeze_days_used AS freeze_days_left,
+       m.status, m.visits_left, m.price_paid, m.freeze_days_used,
+       mt.freeze_days - m.freeze_days_used AS freeze_days_left,
        m.sold_at, u.login AS sold_by_login
   FROM memberships m
   JOIN clients c ON c.id = m.client_id
@@ -171,7 +172,8 @@ $$;
 
 CREATE OR REPLACE VIEW v_expiring_memberships AS
 SELECT m.id, m.client_id, c.card_number, c.last_name || ' ' || c.first_name AS client_name,
-       c.phone_mask, c.email, mt.name AS type_name, m.end_date, m.end_date - CURRENT_DATE AS days_left
+       c.phone_mask, c.email, mt.name AS type_name, m.end_date, m.end_date - CURRENT_DATE AS days_left,
+       m.visits_left
   FROM memberships m
   JOIN clients c ON c.id = m.client_id
   JOIN membership_types mt ON mt.id = m.membership_type_id

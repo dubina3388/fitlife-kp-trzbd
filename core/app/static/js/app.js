@@ -72,7 +72,7 @@ const icon = (n) => {
 
 const LABELS = {
   ACTIVE: "Активен", BLOCKED: "Заблокирован", FROZEN: "Заморожен", EXPIRED: "Истёк", CANCELLED: "Отменён",
-  PLANNED: "Запланировано", DONE: "Проведено", BOOKED: "Записан", ATTENDED: "Пришёл", NO_SHOW: "Не пришёл",
+  PLANNED: "Запланировано", DONE: "Проведено", BOOKED: "Записан",
   PAID: "Оплачен", REFUNDED: "Возвращён", CASH: "Наличные", CARD: "Карта", ONLINE: "Онлайн",
   GYM: "Тренажёрный", STUDIO: "Студия", POOL: "Бассейн", MARTIAL: "Единоборства", OK: "Исправно",
   REPAIR: "В ремонте", DECOMMISSIONED: "Списано", M: "Муж.", F: "Жен.", INSERT: "Добавление",
@@ -81,7 +81,7 @@ const LABELS = {
 };
 const BADGE_KEYS = new Set(["status", "method", "level", "operation"]);
 const MONEY_KEYS = new Set(["price", "amount", "total", "revenue", "hourly_rate", "cash", "card", "online", "avg_check",
-  "price_paid", "personal_revenue"]);
+  "price_paid", "personal_revenue", "cost", "monthly_depreciation", "accumulated_depreciation", "residual_value"]);
 const ROLE_NAMES = { director: "Управляющий", club_admin: "Адм. клуба", accountant: "Бухгалтер", trainer: "Тренер", client: "Клиент" };
 
 const S = { token: null, me: null, meta: [], settings: { theme: "light", date_format: "DD.MM.YYYY", number_format: "ru", page_size: 20 }, views: {} };
@@ -262,16 +262,17 @@ const ENTITY_ICONS = { clients: "users", memberships: "card", payments: "wallet"
 function navItems() {
   const r = S.me.role, items = [];
   const add = (group, href, label, ic) => items.push({ group, href, label, ic });
-  if (["director", "club_admin", "accountant"].includes(r)) add("Главное", "#/dashboard", "Дашборд", "home");
+  if (["director", "club_admin"].includes(r)) add("Главное", "#/dashboard", "Дашборд", "home");
   if (canOp("checkin")) add("Главное", "#/checkin", "Ресепшн", "login");
   if (r === "trainer") add("Главное", "#/my-sessions", "Мои занятия", "calendar");
+  if (r === "accountant") add("Главное", "#/assets", "Основные средства", "wrench");
   if (r === "client") { add("Главное", "#/cabinet", "Личный кабинет", "user"); add("Главное", "#/book", "Запись на занятия", "calendar"); }
   const groups = { clients: "Работа с клиентами", memberships: "Работа с клиентами", payments: "Работа с клиентами",
     visits: "Работа с клиентами", sessions: "Занятия", bookings: "Занятия", personal_trainings: "Занятия",
     trainers: "Справочники", halls: "Справочники", activity_types: "Справочники", membership_types: "Справочники",
     equipment: "Справочники", users: "Администрирование", audit: "Администрирование", action_log: "Администрирование" };
   if (r !== "client") for (const m of S.meta) add(groups[m.name] || "Прочее", "#/e/" + m.name, m.label, ENTITY_ICONS[m.name]);
-  if (can("reports", "r")) add("Аналитика", "#/reports", "Отчёты", "chart");
+  if (can("reports", "r") && r !== "accountant") add("Аналитика", "#/reports", "Отчёты", "chart");
   if (can("backups", "r")) add("Администрирование", "#/backups", "Резервные копии", "database");
   add("Система", "#/settings", "Настройки", "settings");
   add("Система", "#/brandbook", "Брендбук", "palette");
@@ -313,7 +314,24 @@ function setActiveNav() {
 const ROUTES = {
   dashboard: renderDashboard, checkin: renderCheckin, "my-sessions": renderMySessions, cabinet: renderCabinet,
   book: renderBook, reports: renderReports, backups: renderBackups, settings: renderSettings, brandbook: renderBrandbook,
+  assets: renderAssets,
 };
+
+// ===================== Бухгалтер: основные средства =====================
+async function renderAssets() {
+  const rep = await api("GET", "/api/reports/equipment_assets");
+  const total = rep.rows.reduce((a, r) => ({ cost: a.cost + Number(r.cost || 0), dep: a.dep + Number(r.accumulated_depreciation || 0), res: a.res + Number(r.residual_value || 0) }), { cost: 0, dep: 0, res: 0 });
+  $("#content").replaceChildren(h("h1", {}, "Основные средства по залам"),
+    h("p", { class: "muted" }, "Линейная амортизация: первоначальная стоимость / срок полезного использования × месяцы эксплуатации. Перечень ведётся в реестре «Оборудование (ОС)»."),
+    h("div", { class: "grid kpis" },
+      h("div", { class: "card kpi" }, h("div", { class: "l" }, "Первоначальная стоимость"), h("div", { class: "v" }, money(total.cost))),
+      h("div", { class: "card kpi" }, h("div", { class: "l" }, "Накопленная амортизация"), h("div", { class: "v" }, money(total.dep))),
+      h("div", { class: "card kpi" }, h("div", { class: "l" }, "Остаточная стоимость"), h("div", { class: "v" }, money(total.res)))),
+    h("div", { class: "card", style: "margin-top:16px" }, h("div", { class: "table-wrap" }, h("table", { class: "t" },
+      h("thead", {}, h("tr", {}, rep.columns.map((c) => h("th", {}, c.label)))),
+      h("tbody", {}, rep.rows.map((r) => h("tr", {}, rep.columns.map((c) => h("td", { "data-label": c.label }, cell(c.key, r[c.key]))))))))),
+    h("p", { style: "margin-top:12px" }, h("a", { class: "btn primary", href: "#/e/equipment" }, icon("wrench"), "Реестр оборудования")));
+}
 
 async function route() {
   if (!S.me) return;
@@ -354,9 +372,34 @@ function renderLogin() {
       h("div", { class: "field" }, h("label", { for: "lg" }, "Логин"), login),
       h("div", { class: "field" }, h("label", { for: "pw" }, "Пароль"), pwd), err,
       h("button", { class: "btn primary", type: "submit" }, icon("login"), "Войти"),
+      h("p", { style: "margin-top:8px" }, h("button", { type: "button", class: "btn", onclick: registerDialog }, icon("plus"), "Регистрация клиента")),
       h("div", { class: "demo" }, "Демо-учётные записи: ", demo.map(([l, p]) => h("button", { type: "button", class: "btn sm",
         onclick: () => { login.value = l; pwd.value = p; } }, l)))))));
   login.focus();
+}
+
+async function registerDialog() {
+  const form = await buildForm([
+    { name: "last_name", label: "Фамилия", type: "str", required: true, max: 60 },
+    { name: "first_name", label: "Имя", type: "str", required: true, max: 60 },
+    { name: "middle_name", label: "Отчество", type: "str", max: 60 },
+    { name: "birth_date", label: "Дата рождения", type: "date", required: true },
+    { name: "gender", label: "Пол", type: "enum", required: true, choices: { M: "Мужской", F: "Женский" } },
+    { name: "phone", label: "Телефон", type: "str", required: true, pattern: "^\\+?[78][\\d\\-\\s()]{10,16}$", pattern_msg: "формат +7 (999) 123-45-67" },
+    { name: "email", label: "E-mail", type: "str", max: 120 },
+    { name: "login", label: "Логин", type: "str", required: true, pattern: "^[A-Za-z0-9_.]{3,50}$", pattern_msg: "латиница, цифры, _ и ." },
+    { name: "password", label: "Пароль (≥ 8 символов, буквы и цифры)", type: "password", required: true }]);
+  const go = async () => {
+    const d = readForm(form); if (!d) return;
+    try {
+      const r = await api("POST", "/api/auth/register", d);
+      toast(`Вы зарегистрированы! Клубная карта: ${r.card_number}. Войдите с вашим логином.`);
+      m.close();
+    } catch (e) { showServerErrors(form, e); }
+  };
+  const m = modal("Самостоятельная регистрация клиента", h("div", {},
+    h("p", { class: "muted" }, "Учётная запись, анкета и клубная карта создаются одной транзакцией. После регистрации войдите в личный кабинет."), form.el),
+    [h("button", { class: "btn", onclick: () => m.close() }, "Отмена"), h("button", { class: "btn primary", onclick: go }, "Зарегистрироваться")], { onSave: go });
 }
 
 function logout(expired) {
@@ -507,12 +550,14 @@ async function openCard(name, id, reload) {
     if (k === "data") pane.replaceChildren(info, fields.length ? form.el : h("p", { class: "muted" }, "Запись создаётся и изменяется только бизнес-операциями."));
     else if (k === "hist") loadHistory(name, id, pane);
     else if (k === "att") loadAttendees(id, pane);
+    else if (k === "eq") loadSessionEquipment(id, pane);
     else if (k === "fr") loadFreezes(id, pane);
     else if (k === "act") loadTrainerActs(id, pane);
   };
   const tabDefs = [["data", "Данные"]];
   if (id && ["director", "club_admin"].includes(S.me.role) && !["audit", "action_log"].includes(name)) tabDefs.push(["hist", "Журнал изменений"]);
   if (id && name === "sessions" && can("bookings", "r")) tabDefs.push(["att", "Записанные"]);
+  if (id && name === "sessions") tabDefs.push(["eq", "Оборудование"]);
   if (id && name === "memberships") tabDefs.push(["fr", "Заморозки"]);
   if (id && name === "trainers") tabDefs.push(["act", "Квалификация"]);
   tabDefs.forEach(([k, l]) => tabs.append(h("button", { "data-k": k, onclick: () => showTab(k) }, l)));
@@ -541,16 +586,21 @@ function entityActions(name, v, done) {
   if (!v.id) return out;
   if (name === "clients" && canOp("sell_membership")) out.push(h("button", { class: "btn mint", onclick: () => sellDialog(v.id, done) }, icon("card"), "Продать абонемент"));
   if (name === "clients" && canOp("checkin")) out.push(h("button", { class: "btn", onclick: async () => { try { await api("POST", "/api/visits/checkin", { client_id: v.id }); toast("Вход отмечен"); done(); } catch (e) { toast(e.message, "error"); } } }, icon("login"), "Вход в клуб"));
-  if (name === "memberships" && canOp("freeze_membership") && v.status === "ACTIVE") out.push(h("button", { class: "btn mint", onclick: () => freezeDialog(v, done) }, icon("snow"), "Заморозить"));
+  if (name === "memberships" && canOp("freeze_membership") && v.status === "ACTIVE" &&
+      (S.me.role !== "client" || v.client_id === S.me.client_id)) out.push(h("button", { class: "btn mint", onclick: () => freezeDialog(v, done) }, icon("snow"), "Заморозить"));
   if (name === "payments" && canOp("refund_payment") && v.status === "PAID") out.push(h("button", { class: "btn danger", onclick: async () => {
     const reason = prompt("Причина возврата:"); if (!reason) return;
     try { await api("POST", `/api/payments/${v.id}/refund`, { reason }); toast("Возврат оформлен"); done(); } catch (e) { toast(e.message, "error"); } } }, "Возврат"));
   if (name === "sessions" && v.status === "PLANNED") {
     if (canOp("book_any")) out.push(h("button", { class: "btn mint", onclick: () => bookDialog(v.id, done) }, icon("plus"), "Записать клиента"));
-    if (canOp("complete_session") && new Date(v.starts_at) <= new Date()) out.push(h("button", { class: "btn", onclick: async () => { try { await api("POST", `/api/sessions/${v.id}/complete`); toast("Занятие завершено"); done(); } catch (e) { toast(e.message, "error"); } } }, icon("check"), "Завершить"));
+    if (canOp("complete_session") && new Date(v.starts_at) <= new Date() &&
+        (S.me.role !== "trainer" || v.trainer_id === S.me.trainer_id)) out.push(h("button", { class: "btn", onclick: async () => { try { await api("POST", `/api/sessions/${v.id}/complete`); toast("Занятие завершено"); done(); } catch (e) { toast(e.message, "error"); } } }, icon("check"), "Завершить"));
   }
   if (name === "personal_trainings" && canOp("pay_personal") && v.status !== "CANCELLED") out.push(h("button", { class: "btn mint", onclick: async () => {
     try { await api("POST", `/api/personal_trainings/${v.id}/pay`, { method: "CARD" }); toast("Оплата принята"); done(); } catch (e) { toast(e.message, "error"); } } }, icon("wallet"), "Оплатить картой"));
+  if (name === "personal_trainings" && canOp("complete_session") && v.status === "PLANNED" && new Date(v.starts_at) <= new Date() &&
+      (S.me.role !== "trainer" || v.trainer_id === S.me.trainer_id)) out.push(h("button", { class: "btn", onclick: async () => {
+    try { await api("POST", `/api/personal_trainings/${v.id}/complete`); toast("Тренировка завершена"); done(); } catch (e) { toast(e.message, "error"); } } }, icon("check"), "Завершить"));
   return out;
 }
 
@@ -571,16 +621,28 @@ function diff(o, n) {
 }
 async function loadAttendees(sid, pane) {
   const rows = await api("GET", `/api/sessions/${sid}/bookings`);
-  const mark = async (bid, status) => { try { await api("POST", `/api/bookings/${bid}/mark`, { status }); loadAttendees(sid, pane); } catch (e) { toast(e.message, "error"); } };
   const cancel = async (bid) => { try { await api("POST", `/api/bookings/${bid}/cancel`); loadAttendees(sid, pane); } catch (e) { toast(e.message, "error"); } };
-  pane.replaceChildren(rows.length ? h("div", { class: "table-wrap" }, h("table", { class: "t" },
+  pane.replaceChildren(h("p", { class: "muted" }, "Занятие проводится независимо от числа записавшихся — присутствие не отмечается."),
+    rows.length ? h("div", { class: "table-wrap" }, h("table", { class: "t" },
     h("thead", {}, h("tr", {}, ["Карта", "Клиент", "Статус", ""].map((x) => h("th", {}, x)))),
     h("tbody", {}, rows.map((r) => h("tr", {}, h("td", {}, r.card_number), h("td", {}, r.client_name), h("td", {}, cell("status", r.status)),
-      h("td", {}, r.status !== "CANCELLED" && canOp("mark_attendance") ? [
-        h("button", { class: "btn sm", onclick: () => mark(r.id, "ATTENDED") }, "Пришёл"), " ",
-        h("button", { class: "btn sm", onclick: () => mark(r.id, "NO_SHOW") }, "Не пришёл"), " ",
-        r.status === "BOOKED" && canOp("book_any") ? h("button", { class: "btn sm danger", onclick: () => cancel(r.id) }, "Отменить") : null] : null))))))
+      h("td", {}, r.status === "BOOKED" && canOp("book_any") ? h("button", { class: "btn sm danger", onclick: () => cancel(r.id) }, "Отменить") : null))))))
     : h("p", { class: "muted" }, "Записей нет"));
+}
+async function loadSessionEquipment(sid, pane) {
+  const session = await api("GET", `/api/sessions/${sid}`);
+  const [all, mine] = await Promise.all([
+    api("GET", `/api/lookup/equipment?hall_id=${session.hall_id}&only_ok=true`),
+    api("GET", `/api/sessions/${sid}/equipment`)]);
+  const editable = can("sessions", "u") && (S.me.role !== "trainer" || session.trainer_id === S.me.trainer_id);
+  const boxes = all.map((a) => h("label", { style: "display:flex;gap:8px;align-items:center" },
+    h("input", { type: "checkbox", value: a.id, checked: mine.includes(a.id), disabled: !editable }), a.title));
+  pane.replaceChildren(h("p", { class: "muted" }, "Оборудование выбирается из исправного, закреплённого за залом «" + session.hall_name + "». Занятость в другое занятие проверяется сервером."),
+    boxes.length ? h("div", { class: "grid", style: "grid-template-columns:repeat(auto-fit,minmax(240px,1fr))" }, boxes) : h("p", { class: "muted" }, "В этом зале нет исправного оборудования"),
+    editable ? h("p", {}, h("button", { class: "btn primary", onclick: async () => {
+      const ids = boxes.map((b) => $("input", b)).filter((i) => i.checked).map((i) => Number(i.value));
+      try { await api("PUT", `/api/sessions/${sid}/equipment`, { equipment_ids: ids }); toast("Оборудование занятия сохранено"); } catch (e) { toast(e.message, "error"); }
+    } }, "Сохранить оборудование")) : null);
 }
 async function loadFreezes(mid, pane) {
   const rows = await api("GET", `/api/memberships/${mid}/freezes`);
@@ -614,15 +676,29 @@ async function sellDialog(clientId, done) {
     [h("button", { class: "btn", onclick: () => m.close() }, "Отмена"), h("button", { class: "btn primary", onclick: go }, "Оформить продажу")], { onSave: go });
 }
 async function freezeDialog(v, done) {
+  const left = v.freeze_days_left ?? 0;
+  if (left <= 0) return toast("По этому тарифу дни заморозки исчерпаны или не предусмотрены", "error");
   const form = await buildForm([
     { name: "date_from", label: "С даты", type: "date", required: true },
-    { name: "days", label: `Дней (доступно ${v.freeze_days_left})`, type: "int", required: true, min: 1, maxv: 90 },
+    { name: "days", label: `Дней (доступно ${left})`, type: "int", required: true, min: 1, maxv: Math.min(left, 90) },
     { name: "reason", label: "Причина", type: "text", required: true, max: 200 }], { date_from: isoDate(new Date()) });
   const go = async () => {
     const d = readForm(form); if (!d) return;
     try { await api("POST", `/api/memberships/${v.id}/freeze`, d); toast("Абонемент заморожен, срок продлён"); m.close(); done(); } catch (e) { showServerErrors(form, e); }
   };
   const m = modal("Заморозка абонемента №" + v.id, form.el, [h("button", { class: "btn", onclick: () => m.close() }, "Отмена"), h("button", { class: "btn primary", onclick: go }, "Заморозить")], { onSave: go });
+}
+async function buyDialog(done) {
+  const form = await buildForm([
+    { name: "membership_type_id", label: "Тариф", type: "ref", ref: "membership_types", required: true },
+    { name: "start_date", label: "Дата начала", type: "date", required: true }], { start_date: isoDate(new Date()) });
+  const go = async () => {
+    const d = readForm(form); if (!d) return;
+    try { const r = await api("POST", "/api/me/buy", d); toast(`Абонемент «${r.type_name}» куплен онлайн, действует до ${fmtDate(r.end_date)}`); m.close(); done?.(); }
+    catch (e) { showServerErrors(form, e); }
+  };
+  const m = modal("Онлайн-покупка абонемента", h("div", {}, h("p", { class: "muted" }, "Абонемент и онлайн-оплата создаются одной транзакцией."), form.el),
+    [h("button", { class: "btn", onclick: () => m.close() }, "Отмена"), h("button", { class: "btn primary", onclick: go }, "Купить")], { onSave: go });
 }
 async function bookDialog(sid, done) {
   const form = await buildForm([{ name: "client_id", label: "Клиент", type: "ref", ref: "clients", required: true }]);
@@ -742,11 +818,62 @@ async function renderCheckin() {
 }
 
 // ===================== Тренер: мои занятия =====================
+async function trainerSessionDialog(done) {
+  const form = await buildForm([
+    { name: "activity_type_id", label: "Вид занятия", type: "ref", ref: "activity_types", required: true },
+    { name: "hall_id", label: "Зал", type: "ref", ref: "halls", required: true },
+    { name: "starts_at", label: "Начало", type: "datetime", required: true },
+    { name: "capacity", label: "Мест", type: "int", required: true, min: 1, maxv: 200 },
+    { name: "description", label: "Программа занятия", type: "text", max: 500 },
+    { name: "materials_url", label: "Видеоряд (ссылка)", type: "str", pattern: "^https?://.+$", pattern_msg: "ссылка http(s)://…" }]);
+  const eqBox = h("div", { class: "grid", style: "grid-template-columns:repeat(auto-fit,minmax(240px,1fr));margin-top:8px" },
+    h("p", { class: "muted" }, "Выберите зал — появится исправное оборудование этого зала."));
+  let eqChecks = [];
+  form.inputs.hall_id.inp.addEventListener("change", async () => {
+    const hid = form.inputs.hall_id.inp.value;
+    if (!hid) return;
+    const items = await api("GET", `/api/lookup/equipment?hall_id=${hid}&only_ok=true`);
+    eqChecks = items.map((a) => h("label", { style: "display:flex;gap:8px;align-items:center" },
+      h("input", { type: "checkbox", value: a.id }), a.title));
+    eqBox.replaceChildren(eqChecks.length ? eqChecks : h("p", { class: "muted" }, "В этом зале нет исправного оборудования"));
+  });
+  const go = async () => {
+    const d = readForm(form); if (!d) return;
+    d.equipment_ids = eqChecks.map((l) => $("input", l)).filter((i) => i.checked).map((i) => Number(i.value));
+    try {
+      const r = await api("POST", "/api/sessions", d);
+      toast("Занятие создано");
+      m.close(); done?.();
+    } catch (e) { showServerErrors(form, e); }
+  };
+  const m = modal("Создать групповое занятие", h("div", {},
+    h("p", { class: "muted" }, "Сервер проверит: свободен ли зал и тренер, есть ли квалификация, вместимость зала и доступность оборудования."),
+    form.el, h("h3", {}, "Оборудование занятия"), eqBox),
+    [h("button", { class: "btn", onclick: () => m.close() }, "Отмена"), h("button", { class: "btn primary", onclick: go }, "Создать")], { onSave: go });
+}
+async function trainerPtDialog(done) {
+  const form = await buildForm([
+    { name: "client_id", label: "Клиент", type: "ref", ref: "clients", required: true },
+    { name: "starts_at", label: "Начало", type: "datetime", required: true },
+    { name: "duration_min", label: "Длительность, мин", type: "int", required: true, min: 30, maxv: 180 },
+    { name: "price", label: "Стоимость, ₽", type: "num", required: true, min: 1 }], { duration_min: 60 });
+  const go = async () => {
+    const d = readForm(form); if (!d) return;
+    d.trainer_id = S.me.trainer_id;
+    try { await api("POST", "/api/personal_trainings", d); toast("Персональная тренировка создана"); m.close(); done?.(); }
+    catch (e) { showServerErrors(form, e); }
+  };
+  const m = modal("Создать персональную тренировку", form.el,
+    [h("button", { class: "btn", onclick: () => m.close() }, "Отмена"), h("button", { class: "btn primary", onclick: go }, "Создать")], { onSave: go });
+}
 async function renderMySessions() {
   const from = isoDate(addDays(new Date(), -7)), to = isoDate(addDays(new Date(), 14));
   const d = await api("GET", `/api/sessions?f_trainer_id=${S.me.trainer_id || 0}&date_from=${from}&date_to=${to}&sort=starts_at&size=100`);
   const pt = await api("GET", `/api/personal_trainings?date_from=${from}&date_to=${to}&sort=starts_at&size=100`);
   $("#content").replaceChildren(h("h1", {}, "Мои занятия"),
+    h("div", { class: "toolbar" },
+      h("button", { class: "btn primary", onclick: () => trainerSessionDialog(renderMySessions) }, icon("plus"), "Создать занятие"),
+      h("button", { class: "btn mint", onclick: () => trainerPtDialog(renderMySessions) }, icon("dumbbell"), "Создать персональную тренировку")),
     h("div", { class: "grid two" },
       h("div", { class: "card" }, h("h2", {}, "Групповые (неделя назад — 2 недели вперёд)"), h("div", { class: "grid", style: "gap:8px" },
         d.rows.length ? d.rows.map((s) => h("div", { class: "slot", style: "cursor:pointer", onclick: () => openCard("sessions", s.id, renderMySessions) },
@@ -766,7 +893,7 @@ async function renderCabinet() {
   $("#content").replaceChildren(h("h1", {}, "Личный кабинет"),
     h("div", { class: "grid kpis" },
       h("div", { class: "card kpi" }, h("div", { class: "l" }, "Клубная карта"), h("div", { class: "v" }, p.card_number), h("div", { class: "muted" }, p.full_name)),
-      h("div", { class: "card kpi" }, h("div", { class: "l" }, "Текущий абонемент"), h("div", { class: "v", style: "font-size:18px" }, p.active_membership || "нет"), h("div", { class: "muted" }, p.active_until ? "до " + fmtDate(p.active_until) : "")),
+      h("div", { class: "card kpi" }, h("div", { class: "l" }, "Текущий абонемент"), h("div", { class: "v", style: "font-size:18px" }, p.active_membership || "нет"), h("div", { class: "muted" }, (p.active_until ? "до " + fmtDate(p.active_until) : "") + (p.active_status === "FROZEN" ? " · заморожен" : ""))),
       h("div", { class: "card kpi" }, h("div", { class: "l" }, "Посещений осталось"), h("div", { class: "v" }, p.visits_left ?? "∞")),
       h("div", { class: "card kpi" }, h("div", { class: "l" }, "Ближайшие записи"), h("div", { class: "v" }, upcoming.length))),
     h("div", { class: "grid half", style: "margin-top:16px" },
@@ -774,10 +901,18 @@ async function renderCabinet() {
         h("div", { class: "time" }, fmtDT(b.starts_at)), h("div", { style: "flex:1" }, h("b", {}, b.activity_name), h("div", { class: "muted" }, `${b.trainer_name} · ${b.hall_name}`)),
         h("button", { class: "btn sm danger", onclick: async () => { try { await api("POST", `/api/bookings/${b.id}/cancel`); toast("Запись отменена"); renderCabinet(); } catch (e) { toast(e.message, "error"); } } }, "Отменить"))))
         : h("p", { class: "muted" }, "Нет записей. ", h("a", { href: "#/book" }, "Записаться на занятие"))),
-      h("div", { class: "card" }, h("h2", {}, "Абонементы"), tbl([["type_name", "Тариф"], ["start_date", "С"], ["end_date", "По"], ["visits_left", "Осталось"], ["status", "Статус"]], d.memberships))),
+      h("div", { class: "card" }, h("h2", {}, "Абонементы"), tbl([["type_name", "Тариф"], ["start_date", "С"], ["end_date", "По"], ["visits_left", "Осталось"], ["status", "Статус"]], d.memberships),
+        h("div", { class: "toolbar", style: "margin-top:8px" },
+          h("button", { class: "btn primary", onclick: () => buyDialog(renderCabinet) }, icon("card"), "Купить абонемент онлайн"),
+          p.active_membership_id && p.active_status === "ACTIVE" ? h("button", { class: "btn mint", onclick: async () => {
+            const v = await api("GET", `/api/memberships/${p.active_membership_id}`);
+            freezeDialog(v, renderCabinet);
+          } }, icon("snow"), "Заморозить") : null))),
     h("div", { class: "grid half", style: "margin-top:16px" },
       h("div", { class: "card" }, h("h2", {}, "Посещения"), tbl([["checkin_at", "Вход"], ["checkout_at", "Выход"], ["duration_min", "Минут"]], d.visits)),
-      h("div", { class: "card" }, h("h2", {}, "Оплаты"), tbl([["paid_at", "Дата"], ["amount", "Сумма"], ["method", "Способ"], ["status", "Статус"]], d.payments))));
+      h("div", { class: "card" }, h("h2", {}, "Оплаты"), tbl([["paid_at", "Дата"], ["amount", "Сумма"], ["method", "Способ"], ["status", "Статус"]], d.payments))),
+    h("div", { class: "card", style: "margin-top:16px" }, h("h2", {}, "Заморозки"),
+      tbl([["date_from", "С"], ["date_to", "По"], ["reason", "Причина"]], d.freezes || [])));
 }
 async function renderBook() {
   const from = isoDate(new Date()), to = isoDate(addDays(new Date(), 14));
@@ -808,13 +943,17 @@ async function renderReports() {
   const load = async () => {
     st.from = from.value; st.to = to.value;
     const heat = h("div", { style: "overflow-x:auto" }), exp = h("div");
+    const assets = h("div");
     body.replaceChildren(card("revenue", "Выручка по месяцам", "chRevenue"), card("revenue_methods", "Способы оплаты", "chMethods"),
       card("sales", "Продажи абонементов по тарифам", "chSales"), card("trainer_load", "Загрузка тренеров", "chTrainers"),
       card("hall_load", "Загрузка залов", "chHalls"), card("attendance", "Посещаемость: дни недели × часы", null, heat),
-      h("div", { class: "wide", style: "grid-column:1/-1" }, card("expiring", "Истекающие абонементы (14 дней)", null, exp)));
+      h("div", { class: "wide", style: "grid-column:1/-1" }, card("expiring", "Истекающие абонементы (14 дней)", null, exp)),
+      h("div", { class: "wide", style: "grid-column:1/-1" }, card("equipment_assets", "Основные средства по залам (бухгалтерия)", null, assets)));
     try {
-      const [rev, met, sal, tr, hl, att, ex] = await Promise.all(["revenue", "revenue_methods", "sales", "trainer_load", "hall_load", "attendance", "expiring"]
+      const [rev, met, sal, tr, hl, att, ex, ea] = await Promise.all(["revenue", "revenue_methods", "sales", "trainer_load", "hall_load", "attendance", "expiring", "equipment_assets"]
         .map((n) => api("GET", `/api/reports/${n}?${q()}`)));
+      assets.replaceChildren(ea.rows.length ? h("div", { class: "table-wrap" }, h("table", { class: "t" }, h("thead", {}, h("tr", {}, ea.columns.map((c) => h("th", {}, c.label)))),
+        h("tbody", {}, ea.rows.map((r) => h("tr", {}, ea.columns.map((c) => h("td", { "data-label": c.label }, cell(c.key, r[c.key])))))))) : h("p", { class: "muted" }, "Нет данных"));
       drawChart("chRevenue", "bar", rev.rows.map((r) => monthName(r.month)), [{ label: "Выручка, ₽", data: rev.rows.map((r) => r.total) },
         { label: "Средний чек, ₽", data: rev.rows.map((r) => r.avg_check), type: "line", yAxisID: "y1" }],
         { scales: { y: { beginAtZero: true }, y1: { position: "right", beginAtZero: true, grid: { display: false } }, x: { grid: { display: false } } } });
